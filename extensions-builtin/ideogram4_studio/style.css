@@ -175,7 +175,7 @@
     padding: 3px 6px; font-size: 12px; font-family: inherit;
 }
 .id4s-v46 input[type=number]:focus { outline: none; border-color: var(--color-accent, #3b82f6); }
-.id4s-v46 input[type=checkbox] { flex: 0 0 auto; width: auto; padding: 0; border: 0; background: none; }
+.id4s-v46 input[type=checkbox] { flex: 0 0 auto; width: 15px; height: 15px; margin: 0 4px 0 0; accent-color: var(--color-accent, #3b82f6); }
 .id4s-v46 select {
     background: rgba(18,20,24,.45); color: var(--body-text-color, #ddd);
     border: 1px solid var(--input-border-color, #555); border-radius: 4px;
