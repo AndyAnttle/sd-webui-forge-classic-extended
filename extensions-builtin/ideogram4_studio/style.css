@@ -183,3 +183,6 @@
 }
 .id4s-v46 select:focus { outline: none; border-color: var(--color-accent, #3b82f6); }
 .id4s-v46 option { background: #1b1d22; color: #ddd; }
+
+.id4s-box.auto::after { border-style: dashed; }
+.id4s-box.auto .id4s-tag { opacity: .85; }

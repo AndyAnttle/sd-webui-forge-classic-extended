@@ -187,7 +187,8 @@
                     .filter(e => e.enabled !== false)
                     .map(e => {
                         const o = { type: e.type };
-                        if (e.bbox) o.bbox = e.bbox.map(v => Math.round(v));
+                        if (e.bbox && !e.auto) o.bbox = e.bbox.map(v => Math.round(v));
+                        if (e.auto) o.auto = true;
                         if (e.type === "text" && e.text) o.text = e.text;
                         if (e.desc) o.desc = e.desc;
                         if (e.color_palette && e.color_palette.length) o.color_palette = e.color_palette.slice(0, 5);
@@ -474,7 +475,7 @@
                 const [y0, x0, y1, x1] = el.bbox;
                 const color = el.boxColor || (el.type === "text" ? TEXT_COLOR : OBJ_COLOR);
                 const d = document.createElement("div");
-                d.className = "id4s-box" + (isSelected(el.id) ? " sel" : "") + (el.id === primaryId() ? " primary" : "") + (el.enabled === false ? " muted" : "");
+                d.className = "id4s-box" + (isSelected(el.id) ? " sel" : "") + (el.id === primaryId() ? " primary" : "") + (el.enabled === false ? " muted" : "") + (el.auto ? " auto" : "");
                 d.style.cssText = `left:${x0 / 10}%;top:${y0 / 10}%;width:${(x1 - x0) / 10}%;height:${(y1 - y0) / 10}%;--c:${color};--fill:${hexRgba(color, .16)}`;
                 d.dataset.box = el.id;
                 if (labelOn) {
@@ -599,7 +600,7 @@
                 `<span class="id4s-idx" style="background:${color}">${idx + 1}</span><input type="color" data-ed="boxColor" value="${color}"></label>` +
                 `<button class="id4s-seg${el.type === "obj" ? " on" : ""}" data-ed="type-obj" title="object">▢</button>` +
                 `<button class="id4s-seg${el.type === "text" ? " on" : ""}" data-ed="type-text" title="literal text">T</button>` +
-                `<button class="id4s-seg${el.bbox ? " on" : ""}" data-ed="togglebbox" title="${el.bbox ? "has a box — click to let the model auto-place" : "auto-placed — click to give it a box"}">${el.bbox ? "▣" : "❔"}</button>` +
+                (() => { const hasBox = el.bbox && !el.auto; return `<button class="id4s-seg${hasBox ? " on" : ""}" data-ed="togglebbox" title="${hasBox ? "has a box — click to let the model auto-place" : (el.auto ? "auto-placed (no coordinates) — click to confirm this box" : "auto-placed — click to give it a box")}">${hasBox ? "▣" : "❔"}</button>`; })() +
                 `<span class="id4s-spacer"></span>` +
                 `<button class="id4s-seg" data-ed="delete" title="delete this element">&#10005;</button>` +
                 `<button class="id4s-seg" data-ed="duplink" title="linked copy — shares the prompt, own position">&#128279;+</button>` +
@@ -647,7 +648,9 @@
             if (ed === "type-obj") { setShared(el.id, "type", "obj"); renderEditor(); }
             else if (ed === "type-text") { setShared(el.id, "type", "text"); renderEditor(); }
             else if (ed === "togglebbox") {
-                el.bbox = el.bbox ? null : [300, 300, 700, 700];
+                if (el.auto) el.auto = false;                      // confirm the placeholder box as a real one
+                else if (el.bbox) el.bbox = null;                  // drop the box -> auto-placed
+                else { el.bbox = [300, 300, 700, 700]; }           // give it a box
                 commit(); afterMutate();
             }
             else if (ed === "mute") { el.enabled = el.enabled === false; commit(); afterMutate(); }
@@ -739,6 +742,7 @@
                 for (const t of drag.groupTargets) {
                     const [y0, x0, y1, x1] = t.start;
                     t.el.bbox = [clamp(gy0 + (y0 - oy0) * sy), clamp(gx0 + (x0 - ox0) * sx), clamp(gy0 + (y1 - oy0) * sy), clamp(gx0 + (x1 - ox0) * sx)];
+                    t.el.auto = false;
                 }
                 renderBoxes();
             } else if (drag.kind === "move") {
@@ -753,6 +757,7 @@
                 for (const t of drag.targets) {
                     const [y0, x0, y1, x1] = t.start;
                     t.el.bbox = [clamp(y0 + dy), clamp(x0 + dx), clamp(y1 + dy), clamp(x1 + dx)];
+                    t.el.auto = false;
                 }
                 if (drag.targets.length === 1) hint(bboxLabel(drag.targets[0].el.bbox));
                 renderBoxes();
@@ -763,6 +768,7 @@
                 if (drag.handle.includes("w")) x0 = Math.min(p.x, x1 - 2);
                 if (drag.handle.includes("e")) x1 = Math.max(p.x, x0 + 2);
                 drag.el.bbox = [clamp(y0), clamp(x0), clamp(y1), clamp(x1)];
+                drag.el.auto = false;
                 hint(bboxLabel(drag.el.bbox));
                 renderBoxes();
             }
@@ -1210,6 +1216,26 @@
             // hidden textbox is surely in sync before the next generation
             try { doPush(); } catch (e) { }
         }
+        // Enhanced captions have no coordinates (the official magic prompt forbids bbox);
+        // lay the bbox-less elements out on the canvas as *placeholder* boxes (auto=true):
+        // they are visible/draggable but are NOT emitted as coordinates until the user
+        // touches them (doPush skips the bbox for auto elements).
+        function layoutAutoBoxes() {
+            const els = (state.elements || []).filter(e => !e.bbox);
+            if (!els.length) return;
+            const n = els.length;
+            const cols = Math.ceil(Math.sqrt(n)), rows = Math.ceil(n / cols);
+            const pad = 80;
+            const cw = (1000 - 2 * pad) / cols, ch = (1000 - 2 * pad) / rows;
+            els.forEach((e, i) => {
+                const c = i % cols, r = Math.floor(i / cols);
+                e.bbox = [
+                    Math.round(pad + r * ch + ch * 0.12), Math.round(pad + c * cw + cw * 0.12),
+                    Math.round(pad + (r + 1) * ch - ch * 0.12), Math.round(pad + (c + 1) * cw - cw * 0.12),
+                ];
+                e.auto = true;
+            });
+        }
         function applyEchoState(st) {
             if (!st || typeof st !== "object") return;
             if (st.tab && st.tab !== tab) return;
@@ -1217,6 +1243,7 @@
             state.style = state.style || {};
             state.snapback = Object.assign({ ...SNAP_DEF }, state.snapback || {});
             state.magic = Object.assign({ ...MAGIC_DEF }, state.magic || {});
+            layoutAutoBoxes();
             reseed(); selectedIds = [];
             history.length = 0; future.length = 0;
             lastSnapshot = snapshotStr();
