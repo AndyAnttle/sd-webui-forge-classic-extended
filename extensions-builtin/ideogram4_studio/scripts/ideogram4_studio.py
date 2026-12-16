@@ -60,9 +60,74 @@ def _load_ext_module(name):
     return importlib.import_module(name)
 
 
+_KIND_CACHE: dict = {}
+
+
+def _checkpoint_kind(path: str):
+    """'4.6' | '4.0' | None from the checkpoint's safetensors header (no weights loaded).
+
+    Same knowledge Forge's guess uses: ref_latent_proj only exists in 4.6,
+    llm_cond_proj exists in both 4.0 and 4.6.
+    """
+    try:
+        st = os.stat(path)
+        key = (path, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+    if key in _KIND_CACHE:
+        return _KIND_CACHE[key]
+    kind = None
+    try:
+        from safetensors import safe_open
+        with safe_open(path, framework="pt") as f:
+            keys = f.keys()
+            has_ref = any("ref_latent_proj" in k for k in keys)
+            has_llm = any("llm_cond_proj" in k for k in keys)
+        if has_ref:
+            kind = "4.6"
+        elif has_llm:
+            kind = "4.0"
+    except Exception:
+        kind = None
+    _KIND_CACHE[key] = kind
+    return kind
+
+
+def _pending_checkpoint_path():
+    """The checkpoint the user picked — the same source as the "Model Selected:" log."""
+    try:
+        from modules import sd_models
+        p = getattr(sd_models.model_data, "forge_loading_parameters", None) or {}
+        ci = p.get("checkpoint_info")
+        if ci is not None and getattr(ci, "filename", None):
+            return ci.filename
+    except Exception:
+        pass
+    try:
+        from modules import sd_models
+        name = getattr(shared.opts, "sd_model_checkpoint", "") or ""
+        if name:
+            ci = sd_models.get_closet_checkpoint_match(name)
+            if ci is not None:
+                return ci.filename
+    except Exception:
+        pass
+    return None
+
+
 def engine_kind(model=None):
-    """'4.6' | '4.0' | 'other' for the currently loaded Forge engine."""
+    """'4.6' | '4.0' | 'other' for the studio.
+
+    The checkpoint the user picked is the primary source: it is known the moment
+    the dropdown changes (long before the engine is loaded at generation time).
+    The selection is classified by the safetensors key layout
+    (ref_latent_proj -> 4.6, llm_cond_proj -> 4.0). Only when there is no
+    selected checkpoint do we fall back to the actually loaded engine.
+    """
     if model is None:
+        path = _pending_checkpoint_path()
+        if path:
+            return _checkpoint_kind(path) or "other"
         model = getattr(shared, "sd_model", None)
     try:
         from backend.diffusion_engine.ideogram4_6 import Ideogram4_6
