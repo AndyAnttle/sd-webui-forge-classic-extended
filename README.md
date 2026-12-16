@@ -255,7 +255,7 @@ The name "Forge" is inspired by "Minecraft Forge". This project aims to become t
     - require syntax `<lora:name:[w1@t1, w2@t2, ...]>`
     - see [comment](https://github.com/Haoming02/sd-webui-forge-classic/issues/1439#issuecomment-5539099537) for example
 
-#### This Fork (Ideogram 4 / AuraFlow maintenance)
+#### This Fork
 
 > [!Note]
 > The items below are this fork's own additions on top of Neo; they are documented to keep the difference with upstream explicit.
@@ -320,7 +320,7 @@ The name "Forge" is inspired by "Minecraft Forge". This project aims to become t
 - [X] Some built-in Scripts
 - [X] Some Samplers & Schedulers
 - [X] Some Compatibility Settings
-- [X] Stealth Infotext *(removed upstream; restored in this fork — see [This Fork](#this-fork-ideogram-4--auraflow-maintenance))*
+- [X] Stealth Infotext *(removed upstream; restored in this fork — see [This Fork](#this-fork))*
 - [X] `bitsandbytes` Support
 - [ ] `Nunchaku` Support
 
