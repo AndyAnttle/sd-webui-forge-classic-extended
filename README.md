@@ -262,6 +262,7 @@ The name "Forge" is inspired by "Minecraft Forge". This project aims to become t
 > Bug-fix history is kept in [Releases](../../releases) (each entry lists the upstream issue number it addresses).
 > Base: upstream **Neo 2.33** (window 2.31 → 2.33 adopted) + selected **Neo 2.34** fixes.
 
+- [X] **Resolution up to 4096**: the Width / Height sliders in txt2img and img2img, the seed-resize sliders and the Ideogram 4 Studio W/H fields go to 4096 (Ideogram 4.6 supports up to 4096x4096 in one pass). Existing installs keep the old saved maximum in `ui-config.json`: change `"txt2img/Width/maximum"`, `"txt2img/Height/maximum"`, `"img2img/Width/maximum"`, `"img2img/Height/maximum"` (and the `seed.py` Resize seed entries) from 2048 to 4096, then restart the UI.
 - [X] **Ideogram 4 Studio: colors and object management**
     - `+` next to the object palette opens the system color picker; a color is added only when the picker is confirmed (**OK**), not while browsing it
     - `✕` in the object editor deletes the selected object (previously only possible from the canvas)
