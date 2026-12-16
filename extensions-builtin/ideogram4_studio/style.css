@@ -167,3 +167,19 @@
 .id4s-pal input[type=color] { width: 30px; height: 24px; padding: 0; border-radius: 4px; }
 
 .id4s-v46[hidden] { display: none; }
+
+/* Ideogram 4.6 card: number inputs, select and options follow the dark theme */
+.id4s-v46 input[type=number] {
+    background: rgba(18,20,24,.45); color: var(--body-text-color, #ddd);
+    border: 1px solid var(--input-border-color, #555); border-radius: 4px;
+    padding: 3px 6px; font-size: 12px; font-family: inherit;
+}
+.id4s-v46 input[type=number]:focus { outline: none; border-color: var(--color-accent, #3b82f6); }
+.id4s-v46 input[type=checkbox] { flex: 0 0 auto; width: auto; padding: 0; border: 0; background: none; }
+.id4s-v46 select {
+    background: rgba(18,20,24,.45); color: var(--body-text-color, #ddd);
+    border: 1px solid var(--input-border-color, #555); border-radius: 4px;
+    padding: 4px 6px; font-size: 12px; font-family: inherit; flex: 1;
+}
+.id4s-v46 select:focus { outline: none; border-color: var(--color-accent, #3b82f6); }
+.id4s-v46 option { background: #1b1d22; color: #ddd; }
