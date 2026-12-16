@@ -259,12 +259,17 @@ The name "Forge" is inspired by "Minecraft Forge". This project aims to become t
 > [!Note]
 > The items below are this fork's own additions on top of Neo; they are documented to keep the difference with upstream explicit.
 > Bug-fix history is kept in [Releases](../../releases) (each entry lists the upstream issue number it addresses).
-> Base: upstream **Neo 2.33** (window 2.31 → 2.33 adopted).
+> Base: upstream **Neo 2.33** (window 2.31 → 2.33 adopted) + selected **Neo 2.34** fixes.
 
 - [X] **Ideogram 4 Studio: colors and object management**
     - `+` next to the object palette opens the system color picker; a color is added only when the picker is confirmed (**OK**), not while browsing it
     - `✕` in the object editor deletes the selected object (previously only possible from the canvas)
     - the palette is limited to **5 colors per object** (the model's limit) and duplicates are dropped on restore
+- [X] **Ideogram 4.6 support** (alongside 4.0, the 4.0 path is untouched)
+    - engine `ideogram4_6.py` + transformer with reference-image token conditioning (VAE mean → latent shift/scale → 4×4 patches → 512-dim tokens, Qwen-VL reference positions), CFG-free preset 12 steps / mu 1.25 / std 2.25 / alpha 0.25; detection by `ref_latent_proj`
+    - studio 4.6 card: snapback (threshold / blur / feather / shade match), magic-prompt mode (off / model / LoRA), auto-enhance on generate, `Enhance prompt` / `Enhance canvas`; the canvas image becomes the reference; bbox-less elements get placeholder boxes (not emitted as coordinates until edited); the studio follows the selected checkpoint before the model is loaded
+    - local magic prompt: merged checkpoint or full Qwen3-VL base + LoRA adapter (fp8 / int8 comfy / gguf bases accepted); `Enhance canvas` rewrites the descriptions of existing canvas elements keeping bbox and structure
+    - plain prompts are wrapped into a JSON caption only while the studio accordion is checked; with it off the prompt goes to the model as typed (4.6 understands natural-language prompts)
 - [X] **MOSS Studio** — layout and edit studio for `Moss-Image` inside the generation tab
     - a canvas for layout boxes (draw, move, resize, per-object palette) and an edit-region mode, both compiled to the prompt by the official OpenMOSS compiler
     - draft files and `localStorage` share one state shape, so a draft reopened later compiles to the same prompt
