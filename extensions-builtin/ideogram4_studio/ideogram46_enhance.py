@@ -227,16 +227,22 @@ def find_lora_base():
     best = None
     for f in _iter_candidate_files():
         b = os.path.basename(f).lower()
-        if not b.endswith(".safetensors") or "magic_prompt" in b or "lora" in b:
+        if "magic_prompt" in b or "lora" in b or "mmproj" in b:
             continue
         if "qwen3vl" not in b and "qwen3-vl" not in b:
             continue
-        try:
-            with safe_open(f, framework="pt") as sf:
-                keys = set(sf.keys())
-        except Exception:
-            continue
-        if "lm_head.weight" not in keys or not any("visual" in k for k in keys):
+        if b.endswith(".gguf"):
+            # text gguf: trust the name (its tensor names are gguf-style)
+            pass
+        elif b.endswith(".safetensors"):
+            try:
+                with safe_open(f, framework="pt") as sf:
+                    keys = set(sf.keys())
+            except Exception:
+                continue
+            if "lm_head.weight" not in keys or not any("visual" in k for k in keys):
+                continue
+        else:
             continue
         score = 0
         if "uncensored" in b or "heretic" in b:
@@ -260,6 +266,142 @@ def _lora_local_name(k):
     else:
         k = "model." + k
     return k
+
+
+def _gguf_mmproj_for(path):
+    """Pick the mmproj (vision) gguf sitting next to the text gguf, by common prefix."""
+    d = os.path.dirname(path)
+    b = os.path.basename(path)
+    best = None
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return None
+    for f in names:
+        if "mmproj" not in f.lower() or not f.lower().endswith(".gguf"):
+            continue
+        n = 0
+        while n < min(len(b), len(f)) and b[n].lower() == f[n].lower():
+            n += 1
+        if best is None or n > best[0]:
+            best = (n, os.path.join(d, f))
+    if best and best[0] >= 12:
+        return best[1]
+    return None
+
+
+def _load_gguf_state_dict(path, torch):
+    """Load a Qwen3-VL GGUF (text + optional mmproj) into HF-named bf16 tensors.
+
+    Reuses Forge's gguf remapping (qwen3vl llm/clip layouts); the deepstack
+    merger tensors (v.deepstack.<layer>.*) are put into
+    model.visual.deepstack_merger_list.<pos>.* by the config's
+    deepstack_visual_indexes order.
+    """
+    import json as _json
+    from backend.utils import load_torch_file
+    from backend.loader_gguf import gguf_remapping, dequantize as gguf_dequantize
+
+    sd, md = load_torch_file(path, return_metadata=True)
+    sd = gguf_remapping(sd, md or {})
+
+    out = {}
+    for k, v in sd.items():
+        if k.startswith("model.") and not k.startswith("model.visual.") and not k.startswith("model.language_model."):
+            k = "model.language_model." + k[len("model."):]
+        out[k] = v
+    sd = out
+
+    mm_path = _gguf_mmproj_for(path)
+    if mm_path:
+        mm, md2 = load_torch_file(mm_path, return_metadata=True)
+        mm = gguf_remapping(mm, md2 or {})
+        ds_idx = [8, 16, 24]
+        try:
+            cfg_dir = _te_config_dir()
+            with open(os.path.join(cfg_dir, "config.json"), encoding="utf-8") as f:
+                vc = _json.load(f).get("vision_config", {})
+            ds_idx = list(vc.get("deepstack_visual_indexes") or ds_idx)
+        except Exception:
+            pass
+        for k, v in mm.items():
+            if k.startswith("v.deepstack."):
+                rest = k[len("v.deepstack."):]
+                i_s, _, tail = rest.partition(".")
+                try:
+                    pos = ds_idx.index(int(i_s))
+                    tail = tail.replace("fc1", "linear_fc1").replace("fc2", "linear_fc2")
+                    k = f"model.visual.deepstack_merger_list.{pos}.{tail}"
+                except ValueError:
+                    pass
+            elif k.startswith("visual."):
+                k = "model." + k
+            sd[k] = v
+        print(f"[ideogram46_enhance] gguf mmproj merged: {os.path.basename(mm_path)}", flush=True)
+
+    for k in list(sd.keys()):
+        t = sd[k]
+        if getattr(t, "gguf_cls", None) is not None:
+            sd[k] = gguf_dequantize(t, torch.bfloat16)
+    return sd
+
+
+def _prepare_base_state_dict(sd, torch):
+    """Bring quantized checkpoint weights (fp8, fp8_scaled, comfy int8 convrot) to bf16.
+
+    int8 comfy files (TensorWiseINT8Layout, optional convrot) are dequantized through
+    comfy_kitchen exactly like Forge does for its text encoders; fp8 files with
+    weight_scale are dequantized by the scale; plain fp8 is cast directly.
+    """
+    import json as _json
+
+    # --- comfy int8 (weight + weight_scale + comfy_quant json)
+    for k in [k for k in list(sd.keys()) if k.endswith(".comfy_quant")]:
+        prefix = k[: -len(".comfy_quant")]
+        wkey = prefix + ".weight"
+        t = sd.get(wkey)
+        conf = _json.loads(sd.pop(k).numpy().tobytes())
+        if t is not None and t.dtype == torch.int8 and conf.get("format") == "int8_tensorwise":
+            scale = sd.pop(prefix + ".weight_scale", None)
+            try:
+                from comfy_kitchen.tensor import QuantizedTensor, get_layout_class
+                layout_cls = get_layout_class("TensorWiseINT8Layout")
+                params = layout_cls.Params(
+                    scale=scale.to(torch.float32) if scale is not None else torch.ones(t.shape[0], dtype=torch.float32),
+                    convrot=bool(conf.get("convrot", False)),
+                    convrot_groupsize=int(conf.get("convrot_groupsize", 256)),
+                    orig_dtype=torch.bfloat16, orig_shape=list(t.shape),
+                )
+                qt = QuantizedTensor(t, "TensorWiseINT8Layout", params)
+                sd[wkey] = qt.dequantize().to(torch.bfloat16)
+                del qt, params
+            except Exception as e:
+                print(f"[ideogram46_enhance] int8 dequant failed for {wkey}: {e}", flush=True)
+                raise
+
+    # --- fp8 with weight_scale
+    for k in [k for k in list(sd.keys()) if k.endswith(".weight_scale")]:
+        wkey = k[: -len(".weight_scale")] + ".weight"
+        t = sd.get(wkey)
+        scale = sd.pop(k)
+        if t is None:
+            continue
+        if t.dtype in (torch.float8_e4m3fn, torch.float8_e5m2):
+            w = t.to(torch.float32)
+            sd[wkey] = (w * scale.to(torch.float32).reshape(-1, *([1] * (w.dim() - 1)))).to(torch.bfloat16)
+
+    # --- leftover quant plumbing / plain fp8 cast
+    for k in list(sd.keys()):
+        t = sd[k]
+        if k.endswith(".permute"):
+            sd.pop(k)
+            continue
+        if k.endswith(".weight_scale") or k.endswith(".comfy_quant"):
+            sd.pop(k)
+            continue
+        if t.dtype != torch.bfloat16 and t.is_floating_point() and t.dtype != torch.float32:
+            sd[k] = t.to(torch.bfloat16)
+    return sd
 
 
 def _attach_lora(model, lora_path, device=None):
@@ -412,17 +554,16 @@ def _get_model(mode="model"):
             finally:
                 torch.set_default_dtype(prev_dtype)
             print(f"[ideogram46_enhance] model built, dtype={next(model.parameters()).dtype}", flush=True)
-            sd = load_file(path)
+            if path.lower().endswith(".gguf"):
+                sd = _load_gguf_state_dict(path, torch)
+            else:
+                sd = load_file(path)
             print(f"[ideogram46_enhance] checkpoint tensors loaded ({len(sd)})", flush=True)
             # older Qwen3-VL exports: model.layers.* / model.embed_tokens -> model.language_model.*
             for k in list(sd.keys()):
                 if k.startswith("model.") and not k.startswith("model.visual.") and not k.startswith("model.language_model."):
                     sd["model.language_model." + k[len("model."):]] = sd.pop(k)
-            # fp8/int8 bases: cast quantized weights to bf16 before copying in
-            for k in list(sd.keys()):
-                t = sd[k]
-                if t.dtype != torch.bfloat16 and t.is_floating_point() and t.dtype != torch.float32:
-                    sd[k] = t.to(torch.bfloat16)
+            sd = _prepare_base_state_dict(sd, torch)
             missing, unexpected = model.load_state_dict(sd, strict=False)
             del sd
             model = model.to(torch.bfloat16)
