@@ -204,6 +204,7 @@
             if (state.ref_image) out.ref_image = state.ref_image;
             setStudioState(tab, out);
             persist();
+            return out;
         }
         function persist() {
             try { localStorage.setItem(LS_KEY, JSON.stringify(state)); } catch { }
@@ -259,31 +260,6 @@
     </div>
 
     <div class="id4s-side">
-      <div class="id4s-card id4s-v46" id="v46" hidden>
-        <div class="id4s-cardhead">Ideogram 4.6</div>
-        <div class="id4s-field"><span>snapback</span>
-          <label class="id4s-lbl" title="restore the pixels the edit did not change from the canvas reference"><input type="checkbox" id="sb-on" checked> включён</label></div>
-        <div class="id4s-row">
-          <span>порог <input type="number" id="sb-thr" min="0" max="255" step="1" value="15" style="width:60px"></span>
-          <span>blur <input type="number" id="sb-blur" min="0" max="100" step="0.5" value="8" style="width:56px"></span>
-        </div>
-        <div class="id4s-row">
-          <span>feather <input type="number" id="sb-feath" min="0" max="300" step="1" value="60" style="width:60px"></span>
-          <label class="id4s-lbl" title="match brightness/colour of the unchanged ring"><input type="checkbox" id="sb-shade" checked> shade match</label>
-        </div>
-        <div class="id4s-field"><span>magic</span>
-          <select id="mg-mode">
-            <option value="off">выкл</option>
-            <option value="model">модель (magic prompt)</option>
-            <option value="lora">LoRA (база + адаптер)</option>
-          </select>
-        </div>
-        <div class="id4s-row">
-          <label class="id4s-lbl" title="enhance the main Forge prompt automatically on generate"><input type="checkbox" id="mg-auto"> авто при генерации</label>
-          <button class="id4s-txt" data-act="enhance" id="mg-btn">Улучшить промпт</button>
-        </div>
-        <div class="id4s-hint" id="mg-hint"></div>
-      </div>
       <div class="id4s-card">
         <div class="id4s-cardhead">Scene</div>
         <div class="id4s-field"><span>overall</span><textarea data-f="hld" rows="2" placeholder="high-level description of the whole image"></textarea></div>
@@ -310,6 +286,32 @@
       <div class="id4s-card" id="edcard" hidden>
         <div class="id4s-cardhead" id="ed-head"></div>
         <div id="ed-body"></div>
+      </div>
+      <div class="id4s-card id4s-v46" id="v46" hidden>
+        <div class="id4s-cardhead">Ideogram 4.6</div>
+        <div class="id4s-field"><span>snapback</span>
+          <label class="id4s-lbl" title="restore the pixels the edit did not change from the canvas reference"><input type="checkbox" id="sb-on" checked> включён</label></div>
+        <div class="id4s-row">
+          <span>порог <input type="number" id="sb-thr" min="0" max="255" step="1" value="15" style="width:60px"></span>
+          <span>blur <input type="number" id="sb-blur" min="0" max="100" step="0.5" value="8" style="width:56px"></span>
+        </div>
+        <div class="id4s-row">
+          <span>feather <input type="number" id="sb-feath" min="0" max="300" step="1" value="60" style="width:60px"></span>
+          <label class="id4s-lbl" title="match brightness/colour of the unchanged ring"><input type="checkbox" id="sb-shade" checked> shade match</label>
+        </div>
+        <div class="id4s-field"><span>magic</span>
+          <select id="mg-mode">
+            <option value="off">выкл</option>
+            <option value="model">модель (magic prompt)</option>
+            <option value="lora">LoRA (база + адаптер)</option>
+          </select>
+        </div>
+        <div class="id4s-row">
+          <label class="id4s-lbl" title="enhance the main Forge prompt automatically on generate"><input type="checkbox" id="mg-auto"> авто при генерации</label>
+          <button class="id4s-txt" data-act="enhance" id="mg-btn">Улучшить промпт</button>
+          <button class="id4s-txt" data-act="enhance-canvas" id="mgc-btn" title="Подробнее переписать описания элементов канваса (bbox и состав не меняются)">Улучшить канвас</button>
+        </div>
+        <div class="id4s-hint" id="mg-hint"></div>
       </div>
     </div>
   </div>
@@ -1037,6 +1039,7 @@
             if (act === "add-obj") addElement("obj");
             else if (act === "add-text") addElement("text");
             else if (act === "enhance") doEnhance();
+            else if (act === "enhance-canvas") doEnhanceCanvas();
         });
         q("#ref-file", root).addEventListener("change", (ev) => {
             const f = ev.target.files && ev.target.files[0]; if (!f) return;
@@ -1193,6 +1196,33 @@
                     persist(); push();
                     if (sbEl("mg-hint")) sbEl("mg-hint").textContent = "Промпт улучшен.";
                 }
+            } catch (e) {
+                if (sbEl("mg-hint")) sbEl("mg-hint").textContent = "Ошибка: " + e;
+            }
+        }
+        async function doEnhanceCanvas() {
+            const els = (state.elements || []).filter(e => e.enabled !== false);
+            if (!els.length) { hint("На канвасе нет элементов — улучшать нечего."); return; }
+            const mgMode = (state.magic && state.magic.mode) || "off";
+            if (mgMode === "off") {
+                hint("Режим magic выкл — выберите «модель» или «LoRA» в списке magic.");
+                if (sbEl("mg-hint")) sbEl("mg-hint").textContent = "Режим magic выкл — выберите «модель» или «LoRA».";
+                return;
+            }
+            if (sbEl("mg-hint")) sbEl("mg-hint").textContent = "Улучшаю канвас…";
+            try {
+                const snapshot = JSON.parse(JSON.stringify(doPush()));
+                const resp = await fetch("/internal/ideogram4_studio_refine", {
+                    method: "POST", headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ state: snapshot, mode: mgMode }),
+                });
+                const data = await resp.json();
+                if (!data.ok) {
+                    if (sbEl("mg-hint")) sbEl("mg-hint").textContent = "Ошибка: " + (data.error || "?");
+                    return;
+                }
+                applyEchoState(data.state);
+                if (sbEl("mg-hint")) sbEl("mg-hint").textContent = "Канвас улучшен (структура и bbox сохранены).";
             } catch (e) {
                 if (sbEl("mg-hint")) sbEl("mg-hint").textContent = "Ошибка: " + e;
             }

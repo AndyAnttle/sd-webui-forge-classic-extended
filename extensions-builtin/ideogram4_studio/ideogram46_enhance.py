@@ -676,6 +676,62 @@ def release_model():
             pass
 
 
+_REFINE_SYS = "You are a helpful AI assistant."
+
+_REFINE_USER_TMPL = """Here is a structured JSON caption for an image:
+{caption}
+
+Rewrite it with more detailed, specific descriptions, keeping EXACTLY this JSON schema:
+{"high_level_description": str, "style_description": {...same keys...}, "compositional_deconstruction": {"background": str, "elements": [ {"type": "obj"|"text", "bbox": [ymin,xmin,ymax,xmax], "text"?: str, "desc": str} ]}}
+- elements MUST stay inside compositional_deconstruction.elements, same order, same type, same text;
+- every bbox number MUST stay exactly as it is;
+- do not add or remove elements;
+- keep style_description keys/values as given;
+- output ONLY the JSON object, nothing after it."""
+
+
+def refine_caption(caption, mode="model"):
+    """Expand the text fields of an existing caption; the structure stays as given.
+
+    The model is asked only for text (high_level_description, background, element
+    descs). Elements count must match or the draw is rejected by the retry chain.
+    Everything structural (elements, type, text, bbox, style) always comes from
+    the input caption.
+    """
+    cap = json.dumps(caption, ensure_ascii=False, separators=(",", ":"))
+    user = _REFINE_USER_TMPL.replace("{caption}", cap)
+    want_n = len((caption.get("compositional_deconstruction") or {}).get("elements") or [])
+
+    def run(sampling):
+        out = _generate(_REFINE_SYS, [{"type": "text", "text": user}],
+                        max_new_tokens=2500, sampling=sampling, mode=mode)
+        obj = json.loads(_strip_code_fences(out))
+        if not isinstance(obj, dict):
+            raise ValueError("not a JSON object")
+        cd = obj.get("compositional_deconstruction")
+        els = cd.get("elements") if isinstance(cd, dict) else None
+        if not isinstance(els, list):
+            els = obj.get("elements")
+        if not isinstance(els, list) or len(els) != want_n:
+            raise ValueError(f"element count mismatch ({len(els) if isinstance(els, list) else '?'} != {want_n})")
+        return obj
+
+    got = _with_retries(run)
+    out = json.loads(cap)  # deep copy of the original structure
+    if isinstance(got.get("high_level_description"), str) and got["high_level_description"].strip():
+        out["high_level_description"] = got["high_level_description"].strip()
+    gcd = got.get("compositional_deconstruction") if isinstance(got.get("compositional_deconstruction"), dict) else {}
+    if isinstance(gcd.get("background"), str) and gcd["background"].strip():
+        out["compositional_deconstruction"]["background"] = gcd["background"].strip()
+    gels = gcd.get("elements") if isinstance(gcd.get("elements"), list) else (got.get("elements") or [])
+    for i, el in enumerate(out["compositional_deconstruction"]["elements"]):
+        if i < len(gels) and isinstance(gels[i], dict):
+            d = gels[i].get("desc")
+            if isinstance(d, str) and d.strip():
+                el["desc"] = d.strip()
+    return out
+
+
 def enhance(prompt, aspect_ratio="1:1", reference_images=None, mode="model"):
     """Rewrite a plain prompt into the Ideogram 4.6 structured caption JSON."""
     if mode in (None, "", "off"):

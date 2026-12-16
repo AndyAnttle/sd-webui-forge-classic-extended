@@ -350,6 +350,30 @@ def studio_enhance(payload: dict) -> dict:
         return {"ok": False, "error": f"{type(e).__name__}: {e}"}
 
 
+def studio_refine_canvas(payload: dict) -> dict:
+    """Rewrite the descriptions of the current canvas caption in more detail.
+
+    The magic model only supplies text (high_level_description, background, element
+    descs); the structure (elements, their order/type/text/bbox, style) stays ours.
+    """
+    try:
+        state = (payload or {}).get("state")
+        if not isinstance(state, dict):
+            return {"ok": False, "error": "no studio state"}
+        mode = (payload or {}).get("mode") or "model"
+        if mode == "off":
+            return {"ok": False, "error": "magic mode is off"}
+        caption = build_caption(state, allow_no_bbox=True)
+        if not caption:
+            return {"ok": False, "error": "nothing to refine (no elements)"}
+        mod = _load_ext_module("ideogram46_enhance")
+        refined = mod.refine_caption(caption, mode=mode)
+        new_state = caption_to_state(refined, state)
+        return {"ok": True, "state": new_state}
+    except Exception as e:
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+
+
 def _studio_api(demo, app):
     @app.get("/internal/ideogram4_studio_info")
     async def _studio_info():
@@ -358,6 +382,10 @@ def _studio_api(demo, app):
     @app.post("/internal/ideogram4_studio_enhance")
     async def _studio_enhance(payload: dict):
         return studio_enhance(payload)
+
+    @app.post("/internal/ideogram4_studio_refine")
+    async def _studio_refine(payload: dict):
+        return studio_refine_canvas(payload)
 
 
 script_callbacks.on_app_started(_studio_api)
