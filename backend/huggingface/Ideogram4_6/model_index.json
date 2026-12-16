@@ -1,0 +1,25 @@
+{
+  "_class_name": "Ideogram4_6Pipeline",
+  "_diffusers_version": "0.37.1",
+  "_name_or_path": "ideogram-ai/ideogram-4.6-dev",
+  "scheduler": [
+    "diffusers",
+    "FlowMatchEulerDiscreteScheduler"
+  ],
+  "text_encoder": [
+    "transformers",
+    "Qwen3VLForConditionalGeneration"
+  ],
+  "tokenizer": [
+    "transformers",
+    "Qwen2TokenizerFast"
+  ],
+  "transformer": [
+    "diffusers",
+    "Ideogram4_6Transformer2DModel"
+  ],
+  "vae": [
+    "diffusers",
+    "Ideogram4AutoencoderKL"
+  ]
+}

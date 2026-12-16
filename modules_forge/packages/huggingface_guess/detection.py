@@ -327,6 +327,25 @@ def detect_unet_config(state_dict: dict, key_prefix: str) -> dict:
         dit_config["n_layers"] = double_layers + single_layers
         return dit_config
 
+    if (
+        "{}input_proj.weight".format(key_prefix) in state_dict_keys
+        and "{}llm_cond_proj.weight".format(key_prefix) in state_dict_keys
+        and "{}ref_latent_proj.weight".format(key_prefix) in state_dict_keys
+    ):  # Ideogram 4.6 (4.0 geometry + reference-image conditioning)
+        dit_config = {}
+        dit_config["image_model"] = "ideogram4_6"
+        in_proj_w = state_dict["{}input_proj.weight".format(key_prefix)]
+        dit_config["emb_dim"] = int(in_proj_w.shape[0])
+        dit_config["in_channels"] = int(in_proj_w.shape[1])
+        dit_config["llm_features_dim"] = int(state_dict["{}llm_cond_proj.weight".format(key_prefix)].shape[1])
+        dit_config["ref_in_channels"] = int(state_dict["{}ref_latent_proj.weight".format(key_prefix)].shape[1])
+        dit_config["num_layers"] = count_blocks(state_dict_keys, "{}layers.".format(key_prefix) + "{}.")
+        dit_config["intermediate_size"] = int(state_dict["{}layers.0.feed_forward.w1.weight".format(key_prefix)].shape[0])
+        dit_config["adanln_dim"] = int(state_dict["{}layers.0.adaln_modulation.weight".format(key_prefix)].shape[1])
+        head_dim = int(state_dict["{}layers.0.attention.norm_q.weight".format(key_prefix)].shape[0])
+        dit_config["num_heads"] = dit_config["emb_dim"] // head_dim
+        return dit_config
+
     if "{}input_proj.weight".format(key_prefix) in state_dict_keys and "{}llm_cond_proj.weight".format(key_prefix) in state_dict_keys:  # Ideogram 4
         dit_config = {}
         dit_config["image_model"] = "ideogram4"

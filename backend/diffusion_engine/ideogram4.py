@@ -66,10 +66,10 @@ class LogitNormalSchedule:
         t_max = 1.0 / (1 + math.exp(0.5 * self.logsnr_min))
         return t_.clamp(t_min, t_max).to(torch.float32)
 
-def get_schedule_for_resolution(image_resolution, known_resolution=(512, 512), known_mean=1.0, std=1.0):
+def get_schedule_for_resolution(image_resolution, known_resolution=(512, 512), known_mean=1.0, std=1.0, alpha=0.5):
     num_pixels = image_resolution[0] * image_resolution[1]
     known_pixels = known_resolution[0] * known_resolution[1]
-    mean = known_mean + 0.5 * math.log(num_pixels / known_pixels)
+    mean = known_mean + alpha * math.log(num_pixels / known_pixels)
     return LogitNormalSchedule(mean=mean, std=std)
 
 # --- Custom k_predictor for Ideogram4 flow-matching ---
@@ -89,10 +89,11 @@ class PredictionIdeogram4(AbstractPrediction):
         ss = model_config.sampling_settings
         self._mu = ss.get("mu", 0.0)
         self._std = ss.get("std", 1.75)
+        self._alpha = ss.get("alpha", 0.5)
         self._num_steps = ss.get("num_steps", 20)
         self._height = 1024
         self._width = 1024
-        self._schedule = get_schedule_for_resolution((self._height, self._width), known_mean=self._mu, std=self._std)
+        self._schedule = get_schedule_for_resolution((self._height, self._width), known_mean=self._mu, std=self._std, alpha=self._alpha)
         self.register_buffer("sigmas", self._build_sigmas())
         self._refresh_polish_threshold()
 
@@ -107,15 +108,17 @@ class PredictionIdeogram4(AbstractPrediction):
         k = max(1, int(round(0.1 * n)))
         self._polish_sigma = float(self.sigmas[min(k, n - 1)].item())
 
-    def set_resolution(self, height, width, num_steps=None, mu=None, std=None):
+    def set_resolution(self, height, width, num_steps=None, mu=None, std=None, alpha=None):
         if num_steps is not None:
             self._num_steps = num_steps
         if mu is not None:
             self._mu = mu
         if std is not None:
             self._std = std
+        if alpha is not None:
+            self._alpha = alpha
         self._height, self._width = height, width
-        self._schedule = get_schedule_for_resolution((height, width), known_mean=self._mu, std=self._std)
+        self._schedule = get_schedule_for_resolution((height, width), known_mean=self._mu, std=self._std, alpha=self._alpha)
         self.register_buffer("sigmas", self._build_sigmas())
         self._refresh_polish_threshold()
         memory_management.logger.debug(
@@ -659,7 +662,7 @@ def _encoder_run_device():
         debug_log("[Ideogram4] insufficient VRAM for encoder (full bf16 = 15.1 GB); encoding on CPU")
         return torch.device("cpu")
 
-def encode_qwen3(text_encoder, tokenizer, prompt, device, max_tokens=2048):
+def encode_qwen3(text_encoder, tokenizer, prompt, device, max_tokens=2048, add_generation_prompt=True):
     """Run Qwen3-VL text tower using transformers Qwen3VLTextModel.
 
     Replaces Forge's broken Qwen3_8B forward. Official pipeline uses transformers
@@ -671,7 +674,7 @@ def encode_qwen3(text_encoder, tokenizer, prompt, device, max_tokens=2048):
 
     messages = [{"role": "user", "content": prompt}]
     chat_text = _QWEN3VL_TOKENIZER.apply_chat_template(
-        messages, add_generation_prompt=True, tokenize=False
+        messages, add_generation_prompt=add_generation_prompt, tokenize=False
     )
     encodings = _QWEN3VL_TOKENIZER(
         chat_text,

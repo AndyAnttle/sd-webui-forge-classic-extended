@@ -161,6 +161,12 @@ class dynamic_args(metaclass=_DynamicArgsMeta):
     """Moss-Image"""
     ref_latents: list["torch.Tensor"] = []
     """Reference Latent(s) for Edit Models"""
+    ideogram4_6: bool = False
+    """Ideogram 4.6 (reference-image token conditioning)"""
+    ideogram4_ref_tokens: list["torch.Tensor"] = []
+    """Ideogram 4.6 reference tokens (R_i, 512) per reference image"""
+    ideogram4_ref_grids: list = []
+    """Ideogram 4.6 reference token grids (grid_h, grid_w) per reference image"""
     moss_reference_method: str = None
     """reference_latents_method for Moss-Image"""
     moss_ref_kv: "torch.Tensor" = None
@@ -188,6 +194,8 @@ class dynamic_args(metaclass=_DynamicArgsMeta):
             return
 
         cls.ref_latents.clear()
+        cls.ideogram4_ref_tokens.clear()
+        cls.ideogram4_ref_grids.clear()
         cls.moss_reference_method = None
         cls.moss_ref_kv = None
         cls.concat_latent = None
@@ -197,4 +205,4 @@ class dynamic_args(metaclass=_DynamicArgsMeta):
 
     @classmethod
     def can_reference(cls) -> bool:
-        return any(getattr(cls, key) for key in ("kontext", "edit", "qwen21", "klein", "wan", "anima", "krea2", "moss"))
+        return any(getattr(cls, key) for key in ("kontext", "edit", "qwen21", "klein", "wan", "anima", "krea2", "moss", "ideogram4_6"))

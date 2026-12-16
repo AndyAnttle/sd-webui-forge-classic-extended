@@ -796,6 +796,49 @@ class Ideogram4(BASE):
         return {}
 
 
+class Ideogram4_6(BASE):
+    """Ideogram 4.6 dev: 4.0 DiT geometry + reference-image token conditioning.
+
+    CFG-free sampler: 12 steps, logit-normal mu=1.25 std=2.25 alpha=0.25
+    (official PRESETS_4_6["V4_6_TURBO_12"]).
+    """
+
+    huggingface_repo = "Ideogram4_6"
+
+    unet_config = {
+        "image_model": "ideogram4_6",
+    }
+
+    sampling_settings = {
+        "mu": 1.25,
+        "std": 2.25,
+        "alpha": 0.25,
+        "num_steps": 12,
+    }
+
+    memory_usage_factor = 14.6  # same 9.28B-param 128-channel DiT geometry as 4.0
+
+    unet_extra_config = {}
+    latent_format = latent.Ideogram4
+
+    supported_inference_dtypes = [torch.bfloat16, torch.float16, torch.float32]
+
+    vae_key_prefix = ["vae."]
+    text_encoder_key_prefix = ["text_encoders."]
+
+    unet_target = "transformer"
+
+    def model_type(self, state_dict):
+        return ModelType.FLOW
+
+    def clip_target(self, state_dict: dict):
+        pref = self.text_encoder_key_prefix[0]
+        for tag in ("qwen3_vl", "qwen3_8b"):
+            if "{}{}.transformer.model.layers.0.post_attention_layernorm.weight".format(pref, tag) in state_dict:
+                return {tag: "text_encoder"}
+        return {}
+
+
 class MiniMaxH3(BASE):
     # MiniMax H3 omni-modal video + audio model (FL2VA / Ref2VA checkpoints)
     huggingface_repo = "MiniMax-H3"
@@ -848,5 +891,6 @@ models = [
     PiD,
     AuraFlow,
     Ideogram4,
+    Ideogram4_6,
     MiniMaxH3,
 ]

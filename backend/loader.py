@@ -31,6 +31,7 @@ from backend.diffusion_engine.sd15 import StableDiffusion
 from backend.diffusion_engine.sdxl import StableDiffusionXL, StableDiffusionXLRefiner
 from backend.diffusion_engine.wan import Wan
 from backend.diffusion_engine.ideogram4 import Ideogram4
+from backend.diffusion_engine.ideogram4_6 import Ideogram4_6
 from backend.diffusion_engine.zimage import ZImage
 from backend.logging import setup_logger
 from backend.operations import using_forge_operations
@@ -48,7 +49,7 @@ from backend.utils import (
 )
 from modules_forge.packages.comfy.utils import convert_diffusers_mmdit
 
-possible_models: tuple["ForgeDiffusionEngine"] = (StableDiffusion, StableDiffusionXLRefiner, StableDiffusionXL, Mugen, Chroma, Flux, Flux2, Wan, QwenImage, QwenImage21, Krea2, Lumina2, ZImage, Anima, ErnieImage, PiD, AuraFlow, Ideogram4, MOSSImage, MiniMaxH3Engine)
+possible_models: tuple["ForgeDiffusionEngine"] = (StableDiffusion, StableDiffusionXLRefiner, StableDiffusionXL, Mugen, Chroma, Flux, Flux2, Wan, QwenImage, QwenImage21, Krea2, Lumina2, ZImage, Anima, ErnieImage, PiD, AuraFlow, Ideogram4, Ideogram4_6, MOSSImage, MiniMaxH3Engine)
 
 logger = logging.getLogger("loader")
 setup_logger(logger)
@@ -297,7 +298,7 @@ def load_huggingface_component(guess, component_name, lib_name, cls_name, repo_p
 
             load_state_dict(model, state_dict, log_name=cls_name)
             return model
-        if cls_name in ["Qwen3VLForConditionalGeneration", "Qwen3VLTextModel"] and getattr(guess, "huggingface_repo", "") == "Ideogram4":
+        if cls_name in ["Qwen3VLForConditionalGeneration", "Qwen3VLTextModel"] and getattr(guess, "huggingface_repo", "") in ("Ideogram4", "Ideogram4_6"):
             # Ideogram 4 text encoder = Qwen3-VL-8B. We only need the text tower,
             # which has the exact same structure as Forge's Qwen3_8B (hidden 4096,
             # 36 layers, heads 32, kv 8, inter 12288, vocab 151936). Filter out the
@@ -485,7 +486,7 @@ def load_huggingface_component(guess, component_name, lib_name, cls_name, repo_p
 
         # region UNet / DiT
 
-        if cls_name in ["UNet2DConditionModel", "FluxTransformer2DModel", "Flux2Transformer2DModel", "ChromaTransformer2DModel", "WanTransformer3DModel", "QwenImageTransformer2DModel", "QwenImage21Transformer2DModel", "Lumina2Transformer2DModel", "ZImageTransformer2DModel", "CosmosTransformer3DModel", "ErnieImageTransformer2DModel", "PiDTransformer2DModel", "Krea2Transformer2DModel", "AuraFlowTransformer2DModel", "Ideogram4Transformer2DModel", "MOSSImageTransformer", "MiniMaxH3Transformer3DModel"]:
+        if cls_name in ["UNet2DConditionModel", "FluxTransformer2DModel", "Flux2Transformer2DModel", "ChromaTransformer2DModel", "WanTransformer3DModel", "QwenImageTransformer2DModel", "QwenImage21Transformer2DModel", "Lumina2Transformer2DModel", "ZImageTransformer2DModel", "CosmosTransformer3DModel", "ErnieImageTransformer2DModel", "PiDTransformer2DModel", "Krea2Transformer2DModel", "AuraFlowTransformer2DModel", "Ideogram4Transformer2DModel", "Ideogram4_6Transformer2DModel", "MOSSImageTransformer", "MiniMaxH3Transformer3DModel"]:
             assert isinstance(state_dict, dict) and len(state_dict) > 16, "You do not have model state dict!"
             pre_func: Callable[[torch.nn.Module], torch.nn.Module] = lambda mdl: mdl
             model_loader = None
@@ -569,6 +570,11 @@ def load_huggingface_component(guess, component_name, lib_name, cls_name, repo_p
                 from backend.nn.ideogram4 import Ideogram4Transformer, Ideogram4Config
 
                 model_loader = lambda c: Ideogram4Transformer(Ideogram4Config.from_dict(c))
+
+            elif cls_name == "Ideogram4_6Transformer2DModel":
+                from backend.nn.ideogram4_6 import Ideogram4_6Transformer, Ideogram4_6Config
+
+                model_loader = lambda c: Ideogram4_6Transformer(Ideogram4_6Config.from_dict(c))
             elif cls_name == "MOSSImageTransformer":
                 from backend.nn.moss_image import MOSSImage as MOSSImageDiT
 
@@ -671,7 +677,7 @@ def replace_state_dict(sd: dict[str, torch.Tensor], asd: dict[str, torch.Tensor]
     #   chain - otherwise the file is misrouted by the VL branches. Guarded to
     #   the Ideogram4 guess: Qwen-Image-2.1 uses the same file format and DOES
     #   need its visual tower keys (Qwen3VL 8b branch).
-    if getattr(guess, "huggingface_repo", "") == "Ideogram4" and (
+    if getattr(guess, "huggingface_repo", "") in ("Ideogram4", "Ideogram4_6") and (
         "model.layers.0.post_attention_layernorm.weight" in asd
         or "model.language_model.layers.0.post_attention_layernorm.weight" in asd
     ) and any(k.startswith("model.visual.") for k in asd):
@@ -1109,6 +1115,7 @@ def forge_loader(sd: os.PathLike, additional_state_dicts: list[os.PathLike] = No
     backend.args.dynamic_args.anima = "Anima" in repo_name
     backend.args.dynamic_args.krea2 = "Krea-2" in repo_name
     backend.args.dynamic_args.moss = "MOSS-Image" in repo_name
+    backend.args.dynamic_args.ideogram4_6 = repo_name == "Ideogram4_6"
 
     if "xl" in repo_name and "rectified" in str(sd).lower():
         estimated_config.sampling_settings["RF"] = True
