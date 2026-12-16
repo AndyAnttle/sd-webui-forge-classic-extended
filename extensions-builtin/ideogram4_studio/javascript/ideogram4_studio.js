@@ -1030,6 +1030,7 @@
             const act = ev.target.dataset.act;
             if (act === "add-obj") addElement("obj");
             else if (act === "add-text") addElement("text");
+            else if (act === "enhance") doEnhance();
         });
         q("#ref-file", root).addEventListener("change", (ev) => {
             const f = ev.target.files && ev.target.files[0]; if (!f) return;
@@ -1144,6 +1145,12 @@
             if (!text && !(state.elements || []).length) text = (state.high_level_description || "").trim();
             if (!text) { hint("Нечего улучшать: пустой промпт и пустая студия."); return; }
             if (text.startsWith("{")) { hint("Промпт уже JSON — улучшение не нужно."); return; }
+            const mgMode = (state.magic && state.magic.mode) || "off";
+            if (mgMode === "off") {
+                hint("Режим magic выкл — выберите «модель» или «LoRA» в списке magic.");
+                if (sbEl("mg-hint")) sbEl("mg-hint").textContent = "Режим magic выкл — выберите «модель» или «LoRA».";
+                return;
+            }
             const gs = genSize(tab);
             if (sbEl("mg-hint")) sbEl("mg-hint").textContent = "Улучшаю промпт…";
             try {
@@ -1151,7 +1158,7 @@
                     method: "POST", headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
                         prompt: text, aspect: aspectRatioStr(gs.w, gs.h),
-                        mode: (state.magic && state.magic.mode) || "model",
+                        mode: mgMode,
                         ref_image: state.ref_image || null, state: state,
                     }),
                 });
