@@ -22,11 +22,12 @@ The name "Forge" is inspired by "Minecraft Forge". This project aims to become t
 
 <br>
 
-## Features [Oct.]
+## Features [Dec.]
 > Most base features of the original [Automatic1111 Webui](https://github.com/AUTOMATIC1111/stable-diffusion-webui) should still function
 
 #### New Features
 
+- [X] Support [Ideogram 4.6](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev) **(December update)** — runs next to 4.0 on its own engine, with an Ideogram 4.6 card in the Studio (reference image, snapback, magic prompt); details are in the [2.34.0 release notes](../../releases/tag/2.34.0)
 - [X] Support [MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3) (**native**, text or image to video **with generated audio**)
     - pick the **minimax-h3** preset in **Settings/Presets** (Res Multistep / Simple / 20 steps / CFG 1 / Shift 12)
     - requires three accompanying modules, all picked in **VAE / Text Encoder**: the **Qwen3-VL 32B** text encoder (`qwen3vl_32b_minimax_h3`, GGUF or fp8) and **two** VAEs, `minimax_h3_video_vae_fp16` and `minimax_h3_audio_vae_fp32`
