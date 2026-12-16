@@ -586,13 +586,20 @@ def _get_processor():
     """Qwen3VLProcessor (image processor + tokenizer) for image-to-image messages."""
     if _CACHE["processor"] is not None:
         return _CACHE["processor"], _CACHE["tokenizer"]
-    from transformers import Qwen3VLProcessor, Qwen2VLImageProcessor
+    from transformers import Qwen3VLProcessor, Qwen2VLImageProcessor, Qwen3VLVideoProcessor
     tok = _CACHE["tokenizer"]
     try:
-        ip = Qwen2VLImageProcessor()
-        proc = Qwen3VLProcessor(image_processor=ip, tokenizer=tok)
+        # official Qwen3-VL preprocessor_config: patch 16, temporal 2, merge 2, mean/std 0.5
+        ip = Qwen2VLImageProcessor(
+            patch_size=16, temporal_patch_size=2, merge_size=2,
+            image_mean=[0.5, 0.5, 0.5], image_std=[0.5, 0.5, 0.5],
+            size={"longest_edge": 16777216, "shortest_edge": 65536},
+        )
+        proc = Qwen3VLProcessor(image_processor=ip, tokenizer=tok,
+                                video_processor=Qwen3VLVideoProcessor())
         _CACHE["processor"] = proc
-    except Exception:
+    except Exception as exc:
+        print(f"[ideogram46_enhance] processor init failed: {exc}", flush=True)
         _CACHE["processor"] = None
     return _CACHE["processor"], tok
 

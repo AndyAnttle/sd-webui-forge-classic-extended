@@ -290,9 +290,9 @@
       <div class="id4s-card id4s-v46" id="v46" hidden>
         <div class="id4s-cardhead">Ideogram 4.6</div>
         <div class="id4s-field"><span>snapback</span>
-          <label class="id4s-lbl" title="restore the pixels the edit did not change from the canvas reference"><input type="checkbox" id="sb-on" checked> включён</label></div>
+          <label class="id4s-lbl" title="restore the pixels the edit did not change from the canvas reference"><input type="checkbox" id="sb-on" checked> enabled</label></div>
         <div class="id4s-row">
-          <span>порог <input type="number" id="sb-thr" min="0" max="255" step="1" value="15" style="width:60px"></span>
+          <span>threshold <input type="number" id="sb-thr" min="0" max="255" step="1" value="15" style="width:60px"></span>
           <span>blur <input type="number" id="sb-blur" min="0" max="100" step="0.5" value="8" style="width:56px"></span>
         </div>
         <div class="id4s-row">
@@ -301,15 +301,15 @@
         </div>
         <div class="id4s-field"><span>magic</span>
           <select id="mg-mode">
-            <option value="off">выкл</option>
-            <option value="model">модель (magic prompt)</option>
-            <option value="lora">LoRA (база + адаптер)</option>
+            <option value="off">off</option>
+            <option value="model">model (magic prompt)</option>
+            <option value="lora">LoRA (base + adapter)</option>
           </select>
         </div>
         <div class="id4s-row">
-          <label class="id4s-lbl" title="enhance the main Forge prompt automatically on generate"><input type="checkbox" id="mg-auto"> авто при генерации</label>
-          <button class="id4s-txt" data-act="enhance" id="mg-btn">Улучшить промпт</button>
-          <button class="id4s-txt" data-act="enhance-canvas" id="mgc-btn" title="Подробнее переписать описания элементов канваса (bbox и состав не меняются)">Улучшить канвас</button>
+          <label class="id4s-lbl" title="enhance the main Forge prompt automatically on generate"><input type="checkbox" id="mg-auto"> auto on generate</label>
+          <button class="id4s-txt" data-act="enhance" id="mg-btn">Enhance prompt</button>
+          <button class="id4s-txt" data-act="enhance-canvas" id="mgc-btn" title="Rewrite the canvas element descriptions in more detail (bbox and the element list stay)">Enhance canvas</button>
         </div>
         <div class="id4s-hint" id="mg-hint"></div>
       </div>
@@ -1152,16 +1152,16 @@
             const pe = q(`#${TT}_prompt textarea`) || q(`#${TT}_prompt input`) || q(`#${TT}_prompt`);
             let text = (pe && pe.value || "").trim();
             if (!text && !(state.elements || []).length) text = (state.high_level_description || "").trim();
-            if (!text) { hint("Нечего улучшать: пустой промпт и пустая студия."); return; }
-            if (text.startsWith("{")) { hint("Промпт уже JSON — улучшение не нужно."); return; }
+            if (!text) { hint("Nothing to enhance: the prompt and the studio are both empty."); return; }
+            if (text.startsWith("{")) { hint("The prompt is already JSON — nothing to enhance."); return; }
             const mgMode = (state.magic && state.magic.mode) || "off";
             if (mgMode === "off") {
-                hint("Режим magic выкл — выберите «модель» или «LoRA» в списке magic.");
-                if (sbEl("mg-hint")) sbEl("mg-hint").textContent = "Режим magic выкл — выберите «модель» или «LoRA».";
+                hint('Magic mode is off — pick "model" or "LoRA" in the magic list.');
+                if (sbEl("mg-hint")) sbEl("mg-hint").textContent = 'Magic mode is off — pick "model" or "LoRA".';
                 return;
             }
             const gs = genSize(tab);
-            if (sbEl("mg-hint")) sbEl("mg-hint").textContent = "Улучшаю промпт…";
+            if (sbEl("mg-hint")) sbEl("mg-hint").textContent = "Enhancing the prompt…";
             try {
                 const resp = await fetch("/internal/ideogram4_studio_enhance", {
                     method: "POST", headers: { "Content-Type": "application/json" },
@@ -1173,13 +1173,13 @@
                 });
                 const data = await resp.json();
                 if (!data.ok) {
-                    if (sbEl("mg-hint")) sbEl("mg-hint").textContent = "Ошибка: " + (data.error || "?");
+                    if (sbEl("mg-hint")) sbEl("mg-hint").textContent = "Error: " + (data.error || "?");
                     return;
                 }
                 state.magic = Object.assign({}, state.magic, { last_text: text });
                 if (data.state) {
                     applyEchoState(data.state);
-                    if (sbEl("mg-hint")) sbEl("mg-hint").textContent = "Промпт улучшен, канвас обновлён.";
+                    if (sbEl("mg-hint")) sbEl("mg-hint").textContent = "Prompt enhanced; the canvas was updated.";
                 } else if (data.caption && pe) {
                     // edit instruction caption: put it into the main prompt field (no canvas state)
                     if (pe.tagName === "TEXTAREA") {
@@ -1191,25 +1191,25 @@
                     } else pe.value = data.caption;
                     pe.dispatchEvent(new Event("input", { bubbles: true }));
                     persist(); push();
-                    if (sbEl("mg-hint")) sbEl("mg-hint").textContent = "Промпт улучшен (инструкция редактирования).";
+                    if (sbEl("mg-hint")) sbEl("mg-hint").textContent = "Prompt enhanced (edit instruction).";
                 } else {
                     persist(); push();
-                    if (sbEl("mg-hint")) sbEl("mg-hint").textContent = "Промпт улучшен.";
+                    if (sbEl("mg-hint")) sbEl("mg-hint").textContent = "Prompt enhanced.";
                 }
             } catch (e) {
-                if (sbEl("mg-hint")) sbEl("mg-hint").textContent = "Ошибка: " + e;
+                if (sbEl("mg-hint")) sbEl("mg-hint").textContent = "Error: " + e;
             }
         }
         async function doEnhanceCanvas() {
             const els = (state.elements || []).filter(e => e.enabled !== false);
-            if (!els.length) { hint("На канвасе нет элементов — улучшать нечего."); return; }
+            if (!els.length) { hint("No elements on the canvas — nothing to enhance."); return; }
             const mgMode = (state.magic && state.magic.mode) || "off";
             if (mgMode === "off") {
-                hint("Режим magic выкл — выберите «модель» или «LoRA» в списке magic.");
-                if (sbEl("mg-hint")) sbEl("mg-hint").textContent = "Режим magic выкл — выберите «модель» или «LoRA».";
+                hint('Magic mode is off — pick "model" or "LoRA" in the magic list.');
+                if (sbEl("mg-hint")) sbEl("mg-hint").textContent = 'Magic mode is off — pick "model" or "LoRA".';
                 return;
             }
-            if (sbEl("mg-hint")) sbEl("mg-hint").textContent = "Улучшаю канвас…";
+            if (sbEl("mg-hint")) sbEl("mg-hint").textContent = "Enhancing the canvas…";
             try {
                 const snapshot = JSON.parse(JSON.stringify(doPush()));
                 const resp = await fetch("/internal/ideogram4_studio_refine", {
@@ -1218,13 +1218,13 @@
                 });
                 const data = await resp.json();
                 if (!data.ok) {
-                    if (sbEl("mg-hint")) sbEl("mg-hint").textContent = "Ошибка: " + (data.error || "?");
+                    if (sbEl("mg-hint")) sbEl("mg-hint").textContent = "Error: " + (data.error || "?");
                     return;
                 }
                 applyEchoState(data.state);
-                if (sbEl("mg-hint")) sbEl("mg-hint").textContent = "Канвас улучшен (структура и bbox сохранены).";
+                if (sbEl("mg-hint")) sbEl("mg-hint").textContent = "Canvas enhanced (structure and bbox kept).";
             } catch (e) {
-                if (sbEl("mg-hint")) sbEl("mg-hint").textContent = "Ошибка: " + e;
+                if (sbEl("mg-hint")) sbEl("mg-hint").textContent = "Error: " + e;
             }
         }
         let modelKind = null, echoRev = -1;
