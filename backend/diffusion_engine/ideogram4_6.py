@@ -69,6 +69,8 @@ class Ideogram4_6(ForgeDiffusionEngine):
         self._tokenizer = huggingface_components["tokenizer"]
         self._k_predictor = k_predictor
         self._ref_grids = []
+        # canvas-image reference from ideogram4_studio (goes BEFORE ImageStitch refs)
+        self._studio_ref = None
 
         # The TE file the user selected in Forge UI (loader routed it to qwen3_vl/qwen3_8b).
         try:
@@ -96,11 +98,17 @@ class Ideogram4_6(ForgeDiffusionEngine):
         if isinstance(prompt, str):
             prompt = [prompt]
 
-        refs = list(self.ref_latents)
-        has_refs = bool(refs)
+        # reference order: studio canvas image first, then ImageStitch references
+        tokens, grids = [], []
+        if self._studio_ref is not None:
+            tokens.append(self._studio_ref[0])
+            grids.append(self._studio_ref[1])
+        tokens.extend(list(self.ref_latents))
+        grids.extend(list(self._ref_grids))
+        has_refs = bool(tokens)
         if has_refs:
-            dynamic_args.ideogram4_ref_tokens = refs
-            dynamic_args.ideogram4_ref_grids = list(self._ref_grids)
+            dynamic_args.ideogram4_ref_tokens = tokens
+            dynamic_args.ideogram4_ref_grids = grids
         else:
             dynamic_args.ideogram4_ref_tokens = []
             dynamic_args.ideogram4_ref_grids = []
@@ -154,6 +162,13 @@ class Ideogram4_6(ForgeDiffusionEngine):
     def clear_references(self):
         super().clear_references()
         self._ref_grids.clear()
+
+    def set_studio_reference(self, tokens=None, grid=None):
+        """Canvas-image reference from ideogram4_studio (None clears it).
+
+        Kept apart from ImageStitch's ref_latents so the studio reference always comes first.
+        """
+        self._studio_ref = (tokens, grid) if tokens is not None else None
 
     @torch.inference_mode()
     def encode_first_stage(self, x, *, multiple=-1):

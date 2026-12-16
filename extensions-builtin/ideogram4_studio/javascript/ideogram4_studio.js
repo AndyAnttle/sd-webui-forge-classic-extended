@@ -108,15 +108,26 @@
         const LS_KEY = "id4s_state_" + tab;
 
         // ------------------------------------------------------------------ state
+        const SNAP_DEF = { enabled: true, change_thr: 15, blur: 8, feather: 60, shade_match: true };
+        const MAGIC_DEF = { mode: "off", auto: false, last_text: "" };
         let state = {
             high_level_description: "", background: "",
             style: {}, // aesthetics / lighting / medium / photo / art_style
             elements: [], // {id,type,bbox|null,desc,text,color_palette,boxColor,groupId,linkId,enabled}
             overlay: { showLabels: true },
+            preset: null,
+            ref_image: null,
+            snapback: { ...SNAP_DEF },
+            magic: { ...MAGIC_DEF },
         };
         try {
             const saved = JSON.parse(localStorage.getItem(LS_KEY) || "null");
-            if (saved && Array.isArray(saved.elements)) state = Object.assign(state, saved);
+            if (saved && Array.isArray(saved.elements)) {
+                state = Object.assign(state, saved);
+                state.style = state.style || {};
+                state.snapback = Object.assign({ ...SNAP_DEF }, state.snapback || {});
+                state.magic = Object.assign({ ...MAGIC_DEF }, state.magic || {});
+            }
         } catch { }
 
         let nextId = 1;
@@ -182,9 +193,14 @@
                         if (e.color_palette && e.color_palette.length) o.color_palette = e.color_palette.slice(0, 5);
                         return o;
                     }),
+                preset: state.preset || null,
+                snapback: state.snapback,
+                magic: state.magic,
+                tab: tab,
             };
             for (const k of ["aesthetics", "lighting", "medium", "photo", "art_style"])
                 if (state.style[k]) out.style[k] = state.style[k];
+            if (state.ref_image) out.ref_image = state.ref_image;
             setStudioState(tab, out);
             persist();
         }
@@ -208,6 +224,8 @@
     <button class="id4s-ic on" data-act="newtype" id="nt-btn" title="New boxes: object — click to switch type · drag on canvas draws a box">▢ obj</button>
     <span class="id4s-div"></span>
     <button class="id4s-ic" data-act="ref" title="Reference image (trace): load file or drop one on canvas">&#128444;</button>
+    <button class="id4s-ic" data-act="rmref" title="Remove the image from the canvas">&#10005;</button>
+    <button class="id4s-ic" data-act="clear" title="Clear the canvas (remove all elements)">&#9003;</button>
     <label class="id4s-lbl" title="reference opacity">ref <input type="range" min="0" max="1" step="0.05" id="ref-op" style="width:64px" value="0.6"></label>
     <button class="id4s-ic on" data-act="labels" id="labels-btn" title="Show element labels">&#127991;</button>
     <button class="id4s-ic" data-act="fliph" title="Mirror scene horizontally">&#8596;</button>
@@ -215,6 +233,7 @@
     <span class="id4s-spacer"></span>
     <button class="id4s-txt" data-act="preset-official" title="Official V4_DEFAULT_20: Euler / Simple / 20 / CFG 7 (engine polishes last steps to 3), logit-normal mu=0.0 std=1.75">official</button>
     <button class="id4s-txt" data-act="preset-comfy" title="Comfy ideogram-helper studio: Res Multistep / Simple / 20 / CFG 3, logit-normal mu=0.5 std=1.75">comfy studio</button>
+    <button class="id4s-txt" data-act="preset-v46" style="display:none" title="Ideogram 4.6 V4_6_TURBO_12: Euler / Simple / 12 / CFG 1, logit-normal mu=1.25 std=2.25 alpha=0.25">4.6 turbo</button>
     <button class="id4s-txt" data-act="res" id="res-btn">1024×1024 &#9662;</button>
     <span class="id4s-count" id="cnt"></span>
     <input type="file" accept="image/*" id="ref-file" hidden>
@@ -239,6 +258,30 @@
     </div>
 
     <div class="id4s-side">
+      <div class="id4s-card id4s-v46" id="v46" hidden>
+        <div class="id4s-cardhead">Ideogram 4.6</div>
+        <div class="id4s-field"><span>snapback</span>
+          <label class="id4s-lbl" title="restore the pixels the edit did not change from the canvas reference"><input type="checkbox" id="sb-on" checked> включён</label></div>
+        <div class="id4s-row">
+          <span>порог <input type="number" id="sb-thr" min="0" max="255" step="1" value="15" style="width:60px"></span>
+          <span>blur <input type="number" id="sb-blur" min="0" max="100" step="0.5" value="8" style="width:56px"></span>
+        </div>
+        <div class="id4s-row">
+          <span>feather <input type="number" id="sb-feath" min="0" max="300" step="1" value="60" style="width:60px"></span>
+          <label class="id4s-lbl" title="match brightness/colour of the unchanged ring"><input type="checkbox" id="sb-shade" checked> shade match</label>
+        </div>
+        <div class="id4s-field"><span>magic</span>
+          <select id="mg-mode">
+            <option value="off">выкл</option>
+            <option value="model">модель (magic prompt)</option>
+          </select>
+        </div>
+        <div class="id4s-row">
+          <label class="id4s-lbl" title="enhance the main Forge prompt automatically on generate"><input type="checkbox" id="mg-auto"> авто при генерации</label>
+          <button class="id4s-txt" data-act="enhance" id="mg-btn">Улучшить промпт</button>
+        </div>
+        <div class="id4s-hint" id="mg-hint"></div>
+      </div>
       <div class="id4s-card">
         <div class="id4s-cardhead">Scene</div>
         <div class="id4s-field"><span>overall</span><textarea data-f="hld" rows="2" placeholder="high-level description of the whole image"></textarea></div>
@@ -886,6 +929,17 @@
                 btn.innerHTML = newType === "text" ? "T text" : "▢ obj";
             }
             else if (act === "ref") q("#ref-file", root).click();
+            else if (act === "rmref") {
+                state.ref_image = null; backdrop.hidden = true; backdrop.removeAttribute("src");
+                persist(); push();
+            }
+            else if (act === "clear") {
+                if (state.elements.length) {
+                    state.elements = []; selectedIds = [];
+                    commit(); afterMutate();
+                }
+            }
+            else if (act === "enhance") { doEnhance(); }
             else if (act === "labels") {
                 showLabels = !showLabels;
                 ev.target.classList.toggle("on", showLabels);
@@ -903,6 +957,32 @@
                 }
             }
             else if (act === "wh-swap") { setRes(resH, resW); }
+            else if (act === "preset-v46") {
+                if (state.preset === "v46") {
+                    state.preset = null;
+                    for (const b of q("#tb", root).querySelectorAll("[data-act^='preset']"))
+                        b.classList.remove("on");
+                    hint("Preset cleared — the sampler time-shift returns to model defaults on the next generation.");
+                    push();
+                    return;
+                }
+                const missing = [];
+                if (!setTabField(tab, "steps", 12)) missing.push("steps");
+                if (!setTabField(tab, "cfg_scale", 1)) missing.push("cfg");
+                setTabDropdown(tab, "sampling", "Euler", (ok1) => {
+                    if (!ok1) missing.push("sampling");
+                    setTabDropdown(tab, "scheduler", "Simple", (ok2) => {
+                        if (!ok2) missing.push("scheduler");
+                        hint(missing.length
+                            ? `Preset set, but NOT found in UI: ${missing.join(", ")} — set those manually.`
+                            : "Preset 4.6 TURBO set in the Forge controls: Euler / Simple / 12 / CFG 1 (CFG-free, the negative prompt is ignored).");
+                    });
+                });
+                state.preset = "v46";
+                for (const b of q("#tb", root).querySelectorAll("[data-act^='preset']"))
+                    b.classList.toggle("on", b.dataset.act === act);
+                push();
+            }
             else if (act === "preset-official" || act === "preset-comfy") {
                 const official = act === "preset-official";
                 // clicking the already-active preset button turns it OFF:
@@ -953,7 +1033,10 @@
         q("#ref-file", root).addEventListener("change", (ev) => {
             const f = ev.target.files && ev.target.files[0]; if (!f) return;
             const r = new FileReader();
-            r.onload = () => { backdrop.src = r.result; backdrop.hidden = false; };
+            r.onload = () => {
+                backdrop.src = r.result; backdrop.hidden = false;
+                state.ref_image = r.result; persist(); push();
+            };
             r.readAsDataURL(f);
         });
         q("#ref-op", root).addEventListener("input", (ev) => { backdrop.style.opacity = ev.target.value; });
@@ -963,7 +1046,10 @@
             const f = ev.dataTransfer && ev.dataTransfer.files[0];
             if (f && f.type.startsWith("image/")) {
                 const r = new FileReader();
-                r.onload = () => { backdrop.src = r.result; backdrop.hidden = false; };
+                r.onload = () => {
+                    backdrop.src = r.result; backdrop.hidden = false;
+                    state.ref_image = r.result; persist(); push();
+                };
                 r.readAsDataURL(f);
             }
         });
@@ -1010,6 +1096,144 @@
             });
         }
 
+        // ------------------------------------------------------------------ Ideogram 4.6 helpers
+        const sbEl = (id) => q("#" + id, root);
+        function sync46Inputs() {
+            const sb = state.snapback || SNAP_DEF, mg = state.magic || MAGIC_DEF;
+            if (sbEl("sb-on")) sbEl("sb-on").checked = sb.enabled !== false;
+            if (sbEl("sb-thr")) sbEl("sb-thr").value = Number(sb.change_thr ?? 15);
+            if (sbEl("sb-blur")) sbEl("sb-blur").value = Number(sb.blur ?? 8);
+            if (sbEl("sb-feath")) sbEl("sb-feath").value = Number(sb.feather ?? 60);
+            if (sbEl("sb-shade")) sbEl("sb-shade").checked = sb.shade_match !== false;
+            if (sbEl("mg-mode")) sbEl("mg-mode").value = (mg.mode || "off");
+            if (sbEl("mg-auto")) sbEl("mg-auto").checked = !!mg.auto;
+        }
+        function read46Inputs() {
+            state.snapback = {
+                enabled: sbEl("sb-on").checked,
+                change_thr: Number(sbEl("sb-thr").value) || 0,
+                blur: Number(sbEl("sb-blur").value) || 0,
+                feather: Number(sbEl("sb-feath").value) || 0,
+                shade_match: sbEl("sb-shade").checked,
+            };
+            state.magic = Object.assign({}, state.magic || {}, {
+                mode: sbEl("mg-mode").value, auto: sbEl("mg-auto").checked,
+            });
+            persist(); push();
+        }
+        function fillScene() {
+            const h = q('[data-f="hld"]', root), b = q('[data-f="bg"]', root);
+            if (h) h.value = state.high_level_description || "";
+            if (b) b.value = state.background || "";
+            for (const k of ["aesthetics", "lighting", "medium", "photo", "art_style"]) {
+                const el = q(`[data-style="${k}"]`, root);
+                if (el) el.value = (state.style && state.style[k]) || "";
+            }
+        }
+        function aspectRatioStr(w, h) {
+            w = Math.round(w); h = Math.round(h);
+            const g = (a, b) => (b ? g(b, a % b) : a);
+            const d = g(w, h) || 1;
+            return `${w / d}:${h / d}`;
+        }
+        async function doEnhance() {
+            const TT = tab === "i2i" ? "img2img" : "txt2img";
+            const pe = q(`#${TT}_prompt textarea`) || q(`#${TT}_prompt input`) || q(`#${TT}_prompt`);
+            let text = (pe && pe.value || "").trim();
+            if (!text && !(state.elements || []).length) text = (state.high_level_description || "").trim();
+            if (!text) { hint("Нечего улучшать: пустой промпт и пустая студия."); return; }
+            if (text.startsWith("{")) { hint("Промпт уже JSON — улучшение не нужно."); return; }
+            const gs = genSize(tab);
+            if (sbEl("mg-hint")) sbEl("mg-hint").textContent = "Улучшаю промпт…";
+            try {
+                const resp = await fetch("/internal/ideogram4_studio_enhance", {
+                    method: "POST", headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        prompt: text, aspect: aspectRatioStr(gs.w, gs.h),
+                        mode: (state.magic && state.magic.mode) || "model",
+                        ref_image: state.ref_image || null, state: state,
+                    }),
+                });
+                const data = await resp.json();
+                if (!data.ok) {
+                    if (sbEl("mg-hint")) sbEl("mg-hint").textContent = "Ошибка: " + (data.error || "?");
+                    return;
+                }
+                state.magic = Object.assign({}, state.magic, { last_text: text });
+                if (data.state) {
+                    applyEchoState(data.state);
+                    if (sbEl("mg-hint")) sbEl("mg-hint").textContent = "Промпт улучшен, канвас обновлён.";
+                } else if (data.caption && pe) {
+                    // edit instruction caption: put it into the main prompt field (no canvas state)
+                    if (pe.tagName === "TEXTAREA") {
+                        const st = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
+                        st.call(pe, data.caption);
+                    } else if (pe.tagName === "INPUT") {
+                        const st = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+                        st.call(pe, data.caption);
+                    } else pe.value = data.caption;
+                    pe.dispatchEvent(new Event("input", { bubbles: true }));
+                    persist(); push();
+                    if (sbEl("mg-hint")) sbEl("mg-hint").textContent = "Промпт улучшен (инструкция редактирования).";
+                } else {
+                    persist(); push();
+                    if (sbEl("mg-hint")) sbEl("mg-hint").textContent = "Промпт улучшен.";
+                }
+            } catch (e) {
+                if (sbEl("mg-hint")) sbEl("mg-hint").textContent = "Ошибка: " + e;
+            }
+        }
+        let modelKind = null, echoRev = -1;
+        function applyKind(kind) {
+            if (kind === modelKind) return;
+            modelKind = kind;
+            const is46 = kind === "4.6";
+            const card = q("#v46", root);
+            if (card) card.hidden = !is46;
+            for (const b of qAll("[data-act='preset-official'],[data-act='preset-comfy']", root))
+                b.style.display = is46 ? "none" : "";
+            const b46 = q("#tb [data-act='preset-v46']", root);
+            if (b46) b46.style.display = is46 ? "" : "none";
+            for (const id of ["id4s_uncond_mode_" + tab, "id4s_uncond_row_" + tab, "id4s_uncond_note_" + tab]) {
+                const el = document.getElementById(id);
+                if (el) el.style.display = is46 ? "none" : "";
+            }
+        }
+        function applyEchoState(st) {
+            if (!st || typeof st !== "object") return;
+            if (st.tab && st.tab !== tab) return;
+            state = Object.assign(state, st);
+            state.style = state.style || {};
+            state.snapback = Object.assign({ ...SNAP_DEF }, state.snapback || {});
+            state.magic = Object.assign({ ...MAGIC_DEF }, state.magic || {});
+            reseed(); selectedIds = [];
+            history.length = 0; future.length = 0;
+            lastSnapshot = snapshotStr();
+            if (state.ref_image) { backdrop.src = state.ref_image; backdrop.hidden = false; }
+            else { backdrop.hidden = true; backdrop.removeAttribute("src"); }
+            fillScene(); sync46Inputs();
+            renderBoxes(); renderList(); renderEditor(); updateCounts();
+            push();
+        }
+        async function pollInfo() {
+            try {
+                const r = await fetch("/internal/ideogram4_studio_info", { cache: "no-store" });
+                if (!r.ok) return;
+                const info = await r.json();
+                applyKind(info.kind || "other");
+                if (typeof info.rev === "number" && info.rev !== echoRev) {
+                    echoRev = info.rev;
+                    if (info.state) applyEchoState(info.state);
+                }
+            } catch (e) { }
+        }
+        for (const id of ["sb-on", "sb-thr", "sb-blur", "sb-feath", "sb-shade", "mg-mode", "mg-auto"]) {
+            const el = sbEl(id);
+            if (el) el.addEventListener("change", read46Inputs);
+        }
+        pollInfo();
+        setInterval(pollInfo, 2000);
+
         // ------------------------------------------------------------------ restore inputs & boot
         for (const e of state.elements) {
             // sanity
@@ -1026,6 +1250,9 @@
             if (b) b.classList.add("on");
         }
         backdrop.style.opacity = 0.6;
+        if (state.ref_image) { backdrop.src = state.ref_image; backdrop.hidden = false; }
+        fillScene();
+        sync46Inputs();
         // adopt the tab's current size as the initial aspect, unless the studio
         // already remembers one from a previous session
         const g0 = genSize(tab);

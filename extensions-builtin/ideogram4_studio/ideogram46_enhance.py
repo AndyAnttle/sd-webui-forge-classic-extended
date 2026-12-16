@@ -1,0 +1,448 @@
+"""Ideogram 4.6 magic prompt (prompt enhancer) for the Studio.
+
+Rewrites a plain prompt into the structured caption JSON Ideogram 4.6 dev is
+trained on, using the official magic-prompt LoRA system prompts and the
+official sampling settings (temperature 0.7, top-p 0.8, top-k 20).
+
+Modes:
+  "model" - the merged generative checkpoint: Qwen3-VL-8B-Instruct with the
+            magic-prompt LoRA baked in (a single full model file: language
+            model + vision tower + lm_head), e.g. the deepneuralnerd
+            heretic-ara bf16 safetensors.
+
+Flow (identical to the official lora_magic_prompt.py):
+  text-to-image:  two calls (brief, then caption), user turn
+                  "Aspect ratio: {ar}\\nPrompt: {text}";
+                  the response caption is cleaned like the official code
+                  (aspect_ratio / bbox stripped, element keys reordered).
+  image-to-image: one call with the reference image(s) first, then the text
+                  "REFERENCE IMAGE ASPECT RATIOS: ...\\n\\nUSER PROMPT: ...";
+                  the response is reduced to {"instruction_caption": {...}}.
+
+The generative model is loaded on demand, on the GPU when it fits (the
+image pipeline models are unloaded first through the Forge memory manager),
+otherwise it stays on CPU (slow).
+"""
+
+import json
+import os
+import threading
+
+_EXT_DIR = os.path.dirname(os.path.abspath(__file__))
+_MAGIC_DIR = os.path.join(_EXT_DIR, "magic_prompt")
+
+_LOCK = threading.Lock()
+_CACHE = {"key": None, "model": None, "tokenizer": None, "processor": None, "device": None}
+
+REFERENCE_MAX_SIDE_PX = 1024
+REFERENCE_JPEG_QUALITY = 90
+MAX_ASPECT_QUOTIENT = 6
+DEFAULT_MAX_NEW_TOKENS = 4096
+
+_EL_OBJ_ORDER = ("type", "bbox", "desc", "color_palette")
+_EL_TEXT_ORDER = ("type", "bbox", "text", "desc", "color_palette")
+_IC_ORDER = (
+    "high_level_instruction",
+    "content_change_instructions",
+    "content_that_stay_the_same",
+    "style_change_instructions",
+    "style_that_stay_the_same",
+)
+_IC_ENTRY_ORDER = ("type", "desc")
+
+
+# --------------------------------------------------------------------------- helpers
+
+def _load_json(name):
+    with open(os.path.join(_MAGIC_DIR, name), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _strip_code_fences(text):
+    text = (text or "").strip()
+    if not text.startswith("```"):
+        return text
+    lines = text.splitlines()
+    if lines and lines[0].startswith("```"):
+        lines = lines[1:]
+    if lines and lines[-1].strip() == "```":
+        lines = lines[:-1]
+    return "\n".join(lines).strip()
+
+
+def _aspect_from_size(w, h):
+    if not w or not h:
+        return "1:1"
+    from math import gcd
+    d = gcd(int(w), int(h)) or 1
+    return f"{int(w) // d}:{int(h) // d}"
+
+
+def lowest_terms_aspect(width, height):
+    if width <= 0 or height <= 0:
+        raise ValueError(f"image size must be positive, got {width}x{height}")
+    if width > MAX_ASPECT_QUOTIENT * height:
+        return f"{MAX_ASPECT_QUOTIENT}:1"
+    if height > MAX_ASPECT_QUOTIENT * width:
+        return f"1:{MAX_ASPECT_QUOTIENT}"
+    from math import gcd
+    divisor = gcd(width, height)
+    return f"{width // divisor}:{height // divisor}"
+
+
+def text_to_image_user_turn(aspect_ratio, text):
+    return f"Aspect ratio: {aspect_ratio}\nPrompt: {text}"
+
+
+def image_to_image_user_text(prompt, reference_sizes):
+    lines = [
+        f"  image {i}: {lowest_terms_aspect(width, height)}"
+        for i, (width, height) in enumerate(reference_sizes, start=1)
+    ]
+    return ("REFERENCE IMAGE ASPECT RATIOS:\n" + "\n".join(lines)
+            + "\n\nUSER PROMPT:\n" + prompt)
+
+
+def shrink_reference(image):
+    from PIL import Image
+    if max(image.size) <= REFERENCE_MAX_SIDE_PX:
+        return image
+    image = image.copy()
+    image.thumbnail((REFERENCE_MAX_SIDE_PX, REFERENCE_MAX_SIDE_PX))
+    import io
+    buffer = io.BytesIO()
+    image.convert("RGB").save(buffer, format="JPEG", quality=REFERENCE_JPEG_QUALITY)
+    buffer.seek(0)
+    return Image.open(buffer)
+
+
+def _parse_brief(response):
+    try:
+        data = json.loads(_strip_code_fences(response))
+    except json.JSONDecodeError:
+        data = None
+    brief = data.get("prompt") if isinstance(data, dict) else None
+    if not isinstance(brief, str) or not brief.strip():
+        raise RuntimeError(f"magic prompt returned no brief (len={len(response)}): head={response[:300]!r} tail={response[-300:]!r}")
+    return brief
+
+
+def _order_element_keys(caption):
+    data = json.loads(caption)
+    composition = data.get("compositional_deconstruction")
+    elements = composition.get("elements") if isinstance(composition, dict) else None
+    if isinstance(elements, list):
+        known = [*_EL_TEXT_ORDER, *_EL_OBJ_ORDER]
+        composition["elements"] = [
+            {k: element[k] for k in [*known, *element] if k in element}
+            if isinstance(element, dict) else element
+            for element in elements
+        ]
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+
+
+def _parse_text_to_image_caption(response):
+    response = _strip_code_fences(response)
+    try:
+        is_json_object = isinstance(json.loads(response), dict)
+    except json.JSONDecodeError:
+        is_json_object = False
+    if not is_json_object:
+        raise RuntimeError(f"magic prompt did not return a JSON caption: {response[:500]}")
+    data = json.loads(response)
+    data.pop("aspect_ratio", None)
+    elements = data.get("compositional_deconstruction", {}).get("elements", [])
+    for element in elements:
+        if isinstance(element, dict):
+            element.pop("bbox", None)
+    return _order_element_keys(json.dumps(data, ensure_ascii=False, separators=(",", ":")))
+
+
+def _extract_instruction_caption(response):
+    data = json.loads(response)
+    caption = data.get("instruction_caption") if isinstance(data, dict) else None
+    if not isinstance(caption, dict):
+        raise RuntimeError(f"magic prompt returned no instruction_caption object: {response[:500]}")
+    ordered = {}
+    for key in _IC_ORDER:
+        if key not in caption:
+            continue
+        value = caption[key]
+        if isinstance(value, list):
+            value = [
+                {k: entry[k] for k in _IC_ENTRY_ORDER if k in entry}
+                if isinstance(entry, dict) else entry
+                for entry in value
+            ]
+        ordered[key] = value
+    return json.dumps({"instruction_caption": ordered}, ensure_ascii=False, separators=(",", ":"))
+
+
+# --------------------------------------------------------------------------- model locating
+
+def _iter_candidate_files():
+    seen = set()
+    try:
+        from modules import sd_models
+        for ci in sd_models.checkpoints_list.values():
+            if ci.filename not in seen:
+                seen.add(ci.filename)
+                yield ci.filename
+    except Exception:
+        pass
+    try:
+        from modules_forge import main_entry
+        for path in main_entry.module_list.values():
+            p = str(path)
+            if p not in seen:
+                seen.add(p)
+                yield p
+    except Exception:
+        pass
+
+
+def find_model_file():
+    """Merged generative magic-prompt checkpoint (has 'magic_prompt', not 'lora')."""
+    for f in _iter_candidate_files():
+        b = os.path.basename(f).lower()
+        if "magic_prompt" in b and "lora" not in b and b.endswith((".safetensors", ".bin")):
+            return f
+    return None
+
+
+def _backend_hf_dir():
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    return os.path.join(root, "backend", "huggingface", "Ideogram4")
+
+
+def _te_config_dir():
+    d = os.path.join(_backend_hf_dir(), "text_encoder")
+    if os.path.isfile(os.path.join(d, "config.json")):
+        return d
+    return None
+
+
+def _te_tokenizer_dir():
+    d = os.path.join(_backend_hf_dir(), "text_encoder_merged")
+    if os.path.isfile(os.path.join(d, "tokenizer.json")):
+        return d
+    d2 = os.path.join(_backend_hf_dir(), "tokenizer")
+    if os.path.isfile(os.path.join(d2, "tokenizer.json")):
+        return d2
+    return None
+
+
+# --------------------------------------------------------------------------- load / generate
+
+def _pick_device(model_bytes):
+    import torch
+    try:
+        from backend import memory_management
+        free, total = torch.cuda.mem_get_info()
+        if free > model_bytes + 2 * 1024 ** 3:
+            return torch.device("cuda")
+        # ask Forge's memory manager to move the pipeline models off the GPU
+        try:
+            memory_management.unload_all_models()
+            memory_management.soft_empty_cache()
+            torch.cuda.empty_cache()
+        except Exception:
+            pass
+        free, total = torch.cuda.mem_get_info()
+        if free > model_bytes + 1.5 * 1024 ** 3:
+            return torch.device("cuda")
+    except Exception:
+        pass
+    return torch.device("cpu")
+
+
+def _get_model():
+    """Load (once) the generative Qwen3-VL + processor. Returns (model, tokenizer, processor, device)."""
+    with _LOCK:
+        path = find_model_file()
+        if path is None:
+            raise RuntimeError(
+                "Ideogram 4.6 magic-prompt model not found: place a merged "
+                "qwen3-vl ... magic_prompt ... safetensors into the checkpoint "
+                "or text_encoder list")
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            mtime = 0
+        key = (path, mtime)
+        if _CACHE["key"] != key:
+            import torch
+            from transformers import AutoConfig, Qwen3VLForConditionalGeneration
+            from transformers import AutoTokenizer
+            from safetensors.torch import load_file
+
+            cfg_dir = _te_config_dir()
+            if cfg_dir is None:
+                raise RuntimeError("Qwen3-VL config not found (backend/huggingface/Ideogram4/text_encoder)")
+            tok_dir = _te_tokenizer_dir()
+            if tok_dir is None:
+                raise RuntimeError("Qwen3-VL tokenizer dir not found (backend/huggingface/Ideogram4/text_encoder_merged)")
+            tok = AutoTokenizer.from_pretrained(tok_dir)
+            cfg = AutoConfig.from_pretrained(cfg_dir)
+            from transformers.modeling_utils import no_init_weights
+            prev_dtype = torch.get_default_dtype()
+            torch.set_default_dtype(torch.bfloat16)
+            try:
+                cfg._attn_implementation = "sdpa"
+                with no_init_weights():
+                    model = Qwen3VLForConditionalGeneration(cfg)
+            finally:
+                torch.set_default_dtype(prev_dtype)
+            print(f"[ideogram46_enhance] model built, dtype={next(model.parameters()).dtype}", flush=True)
+            sd = load_file(path)
+            print(f"[ideogram46_enhance] checkpoint tensors loaded ({len(sd)})", flush=True)
+            missing, unexpected = model.load_state_dict(sd, strict=False)
+            del sd
+            model = model.to(torch.bfloat16)
+            if missing or unexpected:
+                print(f"[ideogram46_enhance] load: missing={len(missing)} unexpected={len(unexpected)} "
+                      f"{list(missing)[:3]} {list(unexpected)[:3]}", flush=True)
+            model.eval()
+            bytes_needed = sum(p.numel() * p.element_size() for p in model.parameters())
+            device = _pick_device(bytes_needed)
+            print(f"[ideogram46_enhance] device={device} model_bytes={bytes_needed/1e9:.1f}GB", flush=True)
+            model = model.to(device)
+            print("[ideogram46_enhance] model moved", flush=True)
+            _CACHE.update(key=key, model=model, tokenizer=tok, processor=None, device=device)
+        return _CACHE["model"], _CACHE["tokenizer"], _CACHE["processor"], _CACHE["device"]
+
+
+def _get_processor():
+    """Qwen3VLProcessor (image processor + tokenizer) for image-to-image messages."""
+    if _CACHE["processor"] is not None:
+        return _CACHE["processor"], _CACHE["tokenizer"]
+    from transformers import Qwen3VLProcessor, Qwen2VLImageProcessor
+    tok = _CACHE["tokenizer"]
+    try:
+        ip = Qwen2VLImageProcessor()
+        proc = Qwen3VLProcessor(image_processor=ip, tokenizer=tok)
+        _CACHE["processor"] = proc
+    except Exception:
+        _CACHE["processor"] = None
+    return _CACHE["processor"], tok
+
+
+def _generate(system_prompt, user_content, max_new_tokens=None, sampling="official"):
+    import torch
+    from transformers import GenerationConfig
+
+    max_new_tokens = max_new_tokens or DEFAULT_MAX_NEW_TOKENS
+    model, tok, proc, device = _get_model()
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_content},
+    ]
+    gen_cfg = GenerationConfig(**_load_json("generation_config.json"))
+    if sampling == "warm":
+        gen_cfg.temperature = 0.5
+    elif sampling == "greedy":
+        gen_cfg.do_sample = False
+
+    has_images = any(isinstance(c, dict) and c.get("type") == "image" for c in user_content or [])
+    if has_images:
+        proc, _ = _get_processor()
+        if proc is None:
+            raise RuntimeError("Qwen3VLProcessor unavailable: cannot run image-to-image enhancement")
+        chat_text = tok.apply_chat_template(messages, add_generation_prompt=True, tokenize=False)
+        images = [c.get("image") for c in user_content if isinstance(c, dict) and c.get("type") == "image"]
+        inputs = proc(text=[chat_text], images=images, return_tensors="pt")
+    else:
+        chat_text = tok.apply_chat_template(messages, add_generation_prompt=True, tokenize=False)
+        inputs = tok(text=chat_text, return_tensors="pt")
+
+    inputs = {k: (v.to(device) if hasattr(v, "to") else v) for k, v in inputs.items()}
+    import time as _time
+    t0 = _time.time()
+    with torch.no_grad():
+        generated = model.generate(
+            **inputs,
+            generation_config=gen_cfg,
+            max_new_tokens=max_new_tokens,
+        )
+    new_tokens = generated[0, inputs["input_ids"].shape[1]:]
+    n_new = int(new_tokens.shape[0])
+    eos_ids = gen_cfg.eos_token_id
+    eos_set = set(eos_ids if isinstance(eos_ids, (list, tuple)) else [eos_ids])
+    print(f"[ideogram46_enhance] generated {n_new} tokens in {_time.time() - t0:.0f}s", flush=True)
+    if n_new >= max_new_tokens and int(new_tokens[-1]) not in eos_set:
+        raise RuntimeError(f"magic prompt hit max_new_tokens={max_new_tokens}; the response is cut off")
+    return str(tok.decode(new_tokens, skip_special_tokens=True))
+
+
+_ATTEMPT_SAMPLING = ("official", "warm", "greedy")
+
+
+def _with_retries(fn, tries=3):
+    """The generator can occasionally fall into a repetition loop or break JSON.
+    Attempt 1 uses the official sampling settings, then a cooler draw, then greedy
+    (deterministic) as the last resort."""
+    last = None
+    for attempt in range(tries):
+        sampling = _ATTEMPT_SAMPLING[min(attempt, len(_ATTEMPT_SAMPLING) - 1)]
+        try:
+            return fn(sampling)
+        except Exception as e:  # noqa: BLE001
+            last = e
+            print(f"[ideogram46_enhance] attempt {attempt + 1}/{tries} ({sampling}) failed: {e}", flush=True)
+    raise last
+
+
+def release_model():
+    """Drop the generative model and give the VRAM back to the image pipeline."""
+    with _LOCK:
+        m = _CACHE.get("model")
+        _CACHE.update(key=None, model=None, tokenizer=None, processor=None, device=None)
+    if m is not None:
+        del m
+        try:
+            import torch
+            torch.cuda.empty_cache()
+        except Exception:
+            pass
+
+
+def enhance(prompt, aspect_ratio="1:1", reference_images=None, mode="model"):
+    """Rewrite a plain prompt into the Ideogram 4.6 structured caption JSON."""
+    if mode in (None, "", "off"):
+        return None
+    if mode not in ("model", "lora", "block"):
+        raise ValueError(f"unknown enhancer mode: {mode}")
+    try:
+        return _enhance_inner(prompt, aspect_ratio, reference_images)
+    finally:
+        release_model()
+
+
+def _enhance_inner(prompt, aspect_ratio="1:1", reference_images=None):
+    prompts = _load_json("system_prompts.json")
+
+    if reference_images:
+        sizes = [im.size for im in reference_images]
+        content = [{"type": "image", "image": shrink_reference(im)} for im in reference_images]
+        content.append({"type": "text", "text": image_to_image_user_text(prompt, sizes)})
+
+        def run_i2i(sampling):
+            response = _generate(prompts["image_to_image"]["text"], content, sampling=sampling)
+            return _extract_instruction_caption(_strip_code_fences(response))
+
+        return _with_retries(run_i2i)
+
+    def run_t2i(sampling):
+        brief = _parse_brief(_generate(
+            prompts["text_to_image_brief"]["text"],
+            [{"type": "text", "text": text_to_image_user_turn(aspect_ratio, prompt)}],
+            max_new_tokens=2000, sampling=sampling,
+        ))
+        response = _generate(
+            prompts["text_to_image_caption"]["text"],
+            [{"type": "text", "text": text_to_image_user_turn(aspect_ratio, brief)}],
+            sampling=sampling,
+        )
+        return _parse_text_to_image_caption(response)
+
+    return _with_retries(run_t2i)
