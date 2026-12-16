@@ -1199,6 +1199,9 @@
                 const el = document.getElementById(id);
                 if (el) el.style.display = is46 ? "none" : "";
             }
+            // a model switch re-renders Gradio blocks; re-push the state so the
+            // hidden textbox is surely in sync before the next generation
+            try { doPush(); } catch (e) { }
         }
         function applyEchoState(st) {
             if (!st || typeof st !== "object") return;
