@@ -242,9 +242,9 @@
     <div class="id4s-menu" id="res-menu" hidden>
       <div class="id4s-mgroup">aspect ratio</div>
       <div class="id4s-aspects" id="asp-chips"></div>
-      <div class="id4s-row"><span>W <input type="number" min="16" max="8192" step="8" id="wh-w" style="width:64px"></span>
+      <div class="id4s-row"><span>W <input type="number" min="16" max="4096" step="8" id="wh-w" style="width:64px"></span>
         <button class="id4s-ic" data-act="wh-swap" title="Swap width and height">&#8646;</button>
-        <span>H <input type="number" min="16" max="8192" step="8" id="wh-h" style="width:64px"></span></div>
+        <span>H <input type="number" min="16" max="4096" step="8" id="wh-h" style="width:64px"></span></div>
       <div class="id4s-hint">size writes into the generation width/height; canvas follows the aspect</div>
     </div>
   </div>
@@ -1077,7 +1077,7 @@
                 const mp = Math.max(0.5, (resW * resH) / 1e6);
                 let w = Math.round(Math.sqrt(mp * 1e6 * ratio) / 8) * 8;
                 let h = Math.round(w / ratio / 8) * 8;
-                w = Math.max(64, Math.min(2048, w)); h = Math.max(64, Math.min(2048, h));
+                w = Math.max(64, Math.min(4096, w)); h = Math.max(64, Math.min(4096, h));
                 setRes(w, h);
             });
             aspHost.appendChild(b);
@@ -1090,8 +1090,8 @@
         }
         function applyRes() {
             // user edited our W/H number fields
-            const w = Math.max(16, Math.min(2048, parseInt(q("#wh-w", root).value) || 1024));
-            const h = Math.max(16, Math.min(2048, parseInt(q("#wh-h", root).value) || 1024));
+            const w = Math.max(16, Math.min(4096, parseInt(q("#wh-w", root).value) || 1024));
+            const h = Math.max(16, Math.min(4096, parseInt(q("#wh-h", root).value) || 1024));
             setRes(w, h);
         }
         q("#wh-w", root).addEventListener("change", applyRes);
