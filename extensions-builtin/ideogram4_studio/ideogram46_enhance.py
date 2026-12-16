@@ -210,6 +210,107 @@ def find_model_file():
     return None
 
 
+def find_lora_file():
+    """Magic-prompt LoRA adapter (name has both 'magic_prompt' and 'lora')."""
+    for f in _iter_candidate_files():
+        b = os.path.basename(f).lower()
+        if "magic_prompt" in b and "lora" in b and b.endswith(".safetensors"):
+            return f
+    return None
+
+
+def find_lora_base():
+    """A full Qwen3-VL checkpoint (language model + vision tower + lm_head) to carry
+    the LoRA. Quantized files (fp8/int8) are fine: they are cast to bf16 on load.
+    Stock-ish names are preferred over uncensored/heretic variants."""
+    from safetensors import safe_open
+    best = None
+    for f in _iter_candidate_files():
+        b = os.path.basename(f).lower()
+        if not b.endswith(".safetensors") or "magic_prompt" in b or "lora" in b:
+            continue
+        if "qwen3vl" not in b and "qwen3-vl" not in b:
+            continue
+        try:
+            with safe_open(f, framework="pt") as sf:
+                keys = set(sf.keys())
+        except Exception:
+            continue
+        if "lm_head.weight" not in keys or not any("visual" in k for k in keys):
+            continue
+        score = 0
+        if "uncensored" in b or "heretic" in b:
+            score += 2
+        if "abliterated" in b:
+            score += 2
+        if "int8" in b or "convrot" in b:
+            score += 1
+        cand = (score, len(b), f)
+        if best is None or cand < best:
+            best = cand
+    return best[2] if best else None
+
+
+def _lora_local_name(k):
+    """Comfy LoRA key -> Qwen3VLForConditionalGeneration module name."""
+    if k.startswith("text_encoders.transformer."):
+        k = k[len("text_encoders.transformer."):]
+    if k.startswith("model."):
+        k = "model.language_model." + k[len("model."):]
+    else:
+        k = "model." + k
+    return k
+
+
+def _attach_lora(model, lora_path, device=None):
+    """Attach a Comfy-format LoRA (lora_A/lora_B/alpha per linear) via forward hooks.
+
+    The adapter is applied in float32 (as the official code demands: the LoRA was
+    trained in float32), the result is added to the layer output in its own dtype.
+    """
+    import torch
+    from safetensors.torch import load_file as _load_tensors
+
+    dev = device if device is not None else next(model.parameters()).device
+    sd = _load_tensors(lora_path)
+    groups = {}
+    for k, v in sd.items():
+        if k.endswith(".lora_A.weight"):
+            groups.setdefault(k[: -len(".lora_A.weight")], {})["A"] = v
+        elif k.endswith(".lora_B.weight"):
+            groups.setdefault(k[: -len(".lora_B.weight")], {})["B"] = v
+        elif k.endswith(".alpha"):
+            groups.setdefault(k[: -len(".alpha")], {})["alpha"] = v
+    del sd
+
+    mods = dict(model.named_modules())
+    hooks = []
+    missing = 0
+    for base, g in groups.items():
+        if "A" not in g or "B" not in g:
+            continue
+        name = _lora_local_name(base)
+        mod = mods.get(name)
+        if not isinstance(mod, torch.nn.Linear):
+            missing += 1
+            continue
+        A = g["A"].to(device=dev, dtype=torch.float32)
+        B = g["B"].to(device=dev, dtype=torch.float32)
+        r = int(A.shape[0])
+        alpha = float(g.get("alpha", r)) if "alpha" in g else float(r)
+        scale = alpha / max(r, 1)
+
+        def _hook(m, inp, out, A=A, B=B, scale=scale):
+            x = inp[0].to(torch.float32)
+            delta = (x @ A.T) @ B.T
+            return (out.to(torch.float32) + delta * scale).to(out.dtype)
+
+        hooks.append(mod.register_forward_hook(_hook))
+    model._lora_hook_handles = hooks
+    print(f"[ideogram46_enhance] LoRA attached: {len(hooks)} layers, missing={missing}", flush=True)
+    return hooks
+
+
 def _backend_hf_dir():
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     return os.path.join(root, "backend", "huggingface", "Ideogram4")
@@ -256,20 +357,37 @@ def _pick_device(model_bytes):
     return torch.device("cpu")
 
 
-def _get_model():
-    """Load (once) the generative Qwen3-VL + processor. Returns (model, tokenizer, processor, device)."""
+def _get_model(mode="model"):
+    """Load (once) the generative Qwen3-VL + processor. Returns (model, tokenizer, processor, device).
+
+    mode "model": merged magic-prompt checkpoint (LoRA baked in).
+    mode "lora":  full Qwen3-VL base (fp8/int8 accepted, cast to bf16) + LoRA adapter hooks.
+    """
     with _LOCK:
-        path = find_model_file()
-        if path is None:
-            raise RuntimeError(
-                "Ideogram 4.6 magic-prompt model not found: place a merged "
-                "qwen3-vl ... magic_prompt ... safetensors into the checkpoint "
-                "or text_encoder list")
-        try:
-            mtime = os.path.getmtime(path)
-        except OSError:
-            mtime = 0
-        key = (path, mtime)
+        if mode == "lora":
+            path = find_lora_base()
+            lora_path = find_lora_file()
+            if path is None or lora_path is None:
+                raise RuntimeError(
+                    "LoRA mode needs a full Qwen3-VL base checkpoint (lm_head + vision tower) "
+                    "and the magic_prompt LoRA file (name with both 'magic_prompt' and 'lora')")
+            try:
+                key = (mode, path, os.path.getmtime(path), lora_path, os.path.getmtime(lora_path))
+            except OSError:
+                key = (mode, path, 0, lora_path, 0)
+        else:
+            path = find_model_file()
+            if path is None:
+                raise RuntimeError(
+                    "Ideogram 4.6 magic-prompt model not found: place a merged "
+                    "qwen3-vl ... magic_prompt ... safetensors into the checkpoint "
+                    "or text_encoder list")
+            lora_path = None
+            try:
+                mtime = os.path.getmtime(path)
+            except OSError:
+                mtime = 0
+            key = (mode, path, mtime)
         if _CACHE["key"] != key:
             import torch
             from transformers import AutoConfig, Qwen3VLForConditionalGeneration
@@ -296,6 +414,15 @@ def _get_model():
             print(f"[ideogram46_enhance] model built, dtype={next(model.parameters()).dtype}", flush=True)
             sd = load_file(path)
             print(f"[ideogram46_enhance] checkpoint tensors loaded ({len(sd)})", flush=True)
+            # older Qwen3-VL exports: model.layers.* / model.embed_tokens -> model.language_model.*
+            for k in list(sd.keys()):
+                if k.startswith("model.") and not k.startswith("model.visual.") and not k.startswith("model.language_model."):
+                    sd["model.language_model." + k[len("model."):]] = sd.pop(k)
+            # fp8/int8 bases: cast quantized weights to bf16 before copying in
+            for k in list(sd.keys()):
+                t = sd[k]
+                if t.dtype != torch.bfloat16 and t.is_floating_point() and t.dtype != torch.float32:
+                    sd[k] = t.to(torch.bfloat16)
             missing, unexpected = model.load_state_dict(sd, strict=False)
             del sd
             model = model.to(torch.bfloat16)
@@ -307,6 +434,8 @@ def _get_model():
             device = _pick_device(bytes_needed)
             print(f"[ideogram46_enhance] device={device} model_bytes={bytes_needed/1e9:.1f}GB", flush=True)
             model = model.to(device)
+            if mode == "lora":
+                _attach_lora(model, lora_path, device)
             print("[ideogram46_enhance] model moved", flush=True)
             _CACHE.update(key=key, model=model, tokenizer=tok, processor=None, device=device)
         return _CACHE["model"], _CACHE["tokenizer"], _CACHE["processor"], _CACHE["device"]
@@ -327,12 +456,12 @@ def _get_processor():
     return _CACHE["processor"], tok
 
 
-def _generate(system_prompt, user_content, max_new_tokens=None, sampling="official"):
+def _generate(system_prompt, user_content, max_new_tokens=None, sampling="official", mode="model"):
     import torch
     from transformers import GenerationConfig
 
     max_new_tokens = max_new_tokens or DEFAULT_MAX_NEW_TOKENS
-    model, tok, proc, device = _get_model()
+    model, tok, proc, device = _get_model(mode)
     messages = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": user_content},
@@ -413,12 +542,12 @@ def enhance(prompt, aspect_ratio="1:1", reference_images=None, mode="model"):
     if mode not in ("model", "lora", "block"):
         raise ValueError(f"unknown enhancer mode: {mode}")
     try:
-        return _enhance_inner(prompt, aspect_ratio, reference_images)
+        return _enhance_inner(prompt, aspect_ratio, reference_images, mode)
     finally:
         release_model()
 
 
-def _enhance_inner(prompt, aspect_ratio="1:1", reference_images=None):
+def _enhance_inner(prompt, aspect_ratio="1:1", reference_images=None, mode="model"):
     prompts = _load_json("system_prompts.json")
 
     if reference_images:
@@ -427,7 +556,7 @@ def _enhance_inner(prompt, aspect_ratio="1:1", reference_images=None):
         content.append({"type": "text", "text": image_to_image_user_text(prompt, sizes)})
 
         def run_i2i(sampling):
-            response = _generate(prompts["image_to_image"]["text"], content, sampling=sampling)
+            response = _generate(prompts["image_to_image"]["text"], content, sampling=sampling, mode=mode)
             return _extract_instruction_caption(_strip_code_fences(response))
 
         return _with_retries(run_i2i)
@@ -436,12 +565,12 @@ def _enhance_inner(prompt, aspect_ratio="1:1", reference_images=None):
         brief = _parse_brief(_generate(
             prompts["text_to_image_brief"]["text"],
             [{"type": "text", "text": text_to_image_user_turn(aspect_ratio, prompt)}],
-            max_new_tokens=2000, sampling=sampling,
+            max_new_tokens=2000, sampling=sampling, mode=mode,
         ))
         response = _generate(
             prompts["text_to_image_caption"]["text"],
             [{"type": "text", "text": text_to_image_user_turn(aspect_ratio, brief)}],
-            sampling=sampling,
+            sampling=sampling, mode=mode,
         )
         return _parse_text_to_image_caption(response)
 

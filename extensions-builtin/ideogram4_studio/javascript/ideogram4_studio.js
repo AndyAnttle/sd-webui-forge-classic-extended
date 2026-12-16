@@ -274,6 +274,7 @@
           <select id="mg-mode">
             <option value="off">выкл</option>
             <option value="model">модель (magic prompt)</option>
+            <option value="lora">LoRA (база + адаптер)</option>
           </select>
         </div>
         <div class="id4s-row">
