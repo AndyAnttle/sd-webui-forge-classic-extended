@@ -115,6 +115,20 @@ def _pending_checkpoint_path():
     return None
 
 
+def _set_studio_active(enabled):
+    """Tell the Ideogram engines whether to wrap plain prompts into a JSON caption.
+
+    Studio accordion enabled -> the engines keep normalising raw text into a caption
+    (the studio builds a caption anyway); studio off -> the prompt goes to the model
+    exactly as typed (4.6 understands plain language natively).
+    """
+    try:
+        from backend.args import dynamic_args
+        dynamic_args.ideogram_studio_active = bool(enabled)
+    except Exception:
+        pass
+
+
 def engine_kind(model=None):
     """'4.6' | '4.0' | 'other' for the studio.
 
@@ -472,6 +486,7 @@ class Script(scripts.ScriptBuiltinUI):
         follows the UI (the user stays free to adjust). The only thing the
         preset marker carries is the logit-normal time-shift, which has no
         Forge control of its own."""
+        _set_studio_active(enabled)
         if not enabled:
             self._preset = None
             return
@@ -600,6 +615,7 @@ class Script(scripts.ScriptBuiltinUI):
     # ------------------------------------------------------------------ generation
 
     def process(self, p, enabled, uncond_mode, uncond_choice, studio_state):
+        _set_studio_active(enabled)
         state = parse_state(studio_state)
         kind = engine_kind()
 

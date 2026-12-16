@@ -115,9 +115,11 @@ class Ideogram4_6(ForgeDiffusionEngine):
 
         device = memory_management.get_torch_device()
         conds = []
+        wrap_json = bool(getattr(dynamic_args, "ideogram_studio_active", False))
         for text in prompt:
-            if not has_refs:
-                # T2I: raw prompt -> minimal official JSON caption (same as 4.0).
+            if not has_refs and wrap_json:
+                # T2I + studio enabled: raw prompt -> minimal official JSON caption.
+                # Studio off: pass the prompt as typed (4.6 understands plain language).
                 # With references (edit mode) the prompt is an instruction caption or
                 # a plain edit instruction: pass it through untouched.
                 text = normalize_prompt_to_json(text)

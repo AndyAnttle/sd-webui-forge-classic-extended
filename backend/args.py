@@ -164,6 +164,8 @@ class dynamic_args(metaclass=_DynamicArgsMeta):
     """Reference Latent(s) for Edit Models"""
     ideogram4_6: bool = False
     """Ideogram 4.6 (reference-image token conditioning)"""
+    ideogram_studio_active: bool = False
+    """Ideogram 4 Studio accordion is enabled: wrap plain prompts into a JSON caption"""
     ideogram4_ref_tokens: list["torch.Tensor"] = []
     """Ideogram 4.6 reference tokens (R_i, 512) per reference image"""
     ideogram4_ref_grids: list = []

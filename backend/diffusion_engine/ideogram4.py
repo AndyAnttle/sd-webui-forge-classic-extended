@@ -21,6 +21,7 @@ import torch.nn.functional as F
 from huggingface_guess import model_list
 
 from backend import memory_management
+from backend.args import dynamic_args
 from backend.diffusion_engine.base import ForgeDiffusionEngine, ForgeObjects
 from backend.modules.k_prediction import AbstractPrediction
 from backend.patcher.clip import CLIP
@@ -879,7 +880,8 @@ class Ideogram4(ForgeDiffusionEngine):
                 # Official uses ZERO features for unconditional branch
                 llm_features = torch.zeros(1, 1, 53248, dtype=torch.float32, device=device)
             else:
-                text = normalize_prompt_to_json(text)
+                if getattr(dynamic_args, "ideogram_studio_active", False):
+                    text = normalize_prompt_to_json(text)
                 llm_features = encode_qwen3(self._text_encoder, self._tokenizer, text, device)
                 try:
                     lf = llm_features.to(torch.float32)
